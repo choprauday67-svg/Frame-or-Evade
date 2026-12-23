@@ -1,0 +1,10 @@
+# Anything not granted here is denied. %u is the certificate CN.
+
+pattern write foe/v1/devices/%u/reports
+pattern write foe/v1/devices/%u/acks
+pattern read  foe/v1/devices/%u/commands
+
+user foe-backend
+topic read  foe/v1/devices/+/reports
+topic read  foe/v1/devices/+/acks
+topic write foe/v1/devices/+/commands

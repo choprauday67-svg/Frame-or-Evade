@@ -1,0 +1,7 @@
+# Simulated fleet (CLAUDE.md section 5). One device ID per line; the ID is the certificate CN.
+sensor-001
+sensor-002
+camera-001
+lock-001
+actuator-001
+gateway-001

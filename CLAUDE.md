@@ -9,7 +9,7 @@ The project measures how much each defence reduces both, and at what cost.
 
 **This file is the source of truth.** Architecture, schemas, enum values, thresholds and metric definitions are locked. If a task needs to change one, say so, get the user's agreement, and update this file in the same change as the code.
 
-**Status:** scaffold only. No application code exists yet.
+**Status:** Phase 1 (`infra`) is built. No application code exists yet.
 
 ---
 
@@ -24,7 +24,7 @@ These hold in `llm_origin_bound_full`. Other configurations relax some of them d
 5. **Fail closed.** An error, timeout, missing model or unparseable LLM output never results in `ALLOW`.
 6. **Hard gates are independent of the score.** Signature and policy violations block regardless of how low the weighted score is.
 7. **Unauthenticated input never changes the claimed subject's state.** Otherwise forging a bad report about a victim would itself be a framing attack. The alert is recorded against the source.
-8. **Device private keys never leave the device.** The backend never generates, receives or stores them.
+8. **Device private keys never leave the device.** The backend never generates, receives or stores them. The one exception to on-device generation is `init_pki.sh`, which plays the role of factory provisioning; it writes keys only to `simulator/.keys`, which is never mounted into the backend.
 9. **Every message is audited**, including blocked ones.
 
 ## 2. Threat model
@@ -146,7 +146,8 @@ The command validation gateway re-loads the decision from PostgreSQL, checks it 
 Two step-ca behaviours that affect security:
 
 - **Direct renewal must be disabled** on the device provisioner (`disableRenewal: true`). Otherwise a device can call step-ca's renew endpoint with its current certificate and bypass Layers 1-4.
-- **Revocation is passive by default**: it prevents renewal but does not invalidate a certificate already issued. We rely on short-lived certificates (`DEVICE_CERT_TTL`), the Layer 1 deny check, and a CRL for Mosquitto if enabled. Do not claim that revocation disconnects a device unless a test proves it.
+- **Revocation is passive by default**: it prevents renewal but does not invalidate a certificate already issued. We rely on short-lived certificates (`DEVICE_CERT_TTL`), the Layer 1 deny check, and a CRL for Mosquitto if enabled. Do not claim that revocation disconnects a device unless a test proves it. Verified in Phase 1: Mosquitto still accepts a revoked, unexpired certificate, so the Layer 1 deny check is essential.
+- **A device can revoke its own certificate** using that certificate; step-ca offers no setting to prevent it. It cannot revoke another device's. Self-revocation bypasses Layers 1-4 but only harms the caller. The backend must not assume its `certificates` table is the only record of revocation.
 
 Commands are signed with the backend's command key. Devices verify the signature, `target_device_id` and expiry.
 
@@ -251,6 +252,19 @@ ECDSA P-256 with SHA-256, using the key of the device's X.509 certificate. The s
 
 **DeviceCommand** (backend -> device) uses an envelope like the one above, signed by the command key. Its payload is `command_id`, `decision_id`, `action`, `target_device_id`, `issued_at`, `expires_at`, `params`. The step-ca token travels in `params` and must never be logged.
 
+### Simulated fleet
+
+`infra/devices.txt` is the single source for device IDs. IDs match `^[a-z0-9]+(-[a-z0-9]+)*$`.
+
+| Device ID | Role |
+|---|---|
+| `sensor-001` | Temperature sensor |
+| `sensor-002` | Humidity sensor |
+| `camera-001` | IP camera |
+| `lock-001` | Smart door lock |
+| `actuator-001` | Valve actuator |
+| `gateway-001` | Edge gateway |
+
 ### MQTT topics
 
 | Topic | Publisher | Subscriber |
@@ -258,6 +272,8 @@ ECDSA P-256 with SHA-256, using the key of the device's X.509 certificate. The s
 | `foe/v1/devices/{device_id}/reports` | That device | Backend |
 | `foe/v1/devices/{device_id}/commands` | Backend | That device |
 | `foe/v1/devices/{device_id}/acks` | That device | Backend |
+
+The broker forces username and client ID to the certificate CN. The backend's CN is `foe-backend`, and each identity gets one session.
 
 All use QoS 1, not retained. QoS 1 can redeliver, so an identical duplicate of a stored `report_id` is ignored silently; a reused nonce in different content is `replayed`.
 
@@ -356,7 +372,22 @@ frontend/      React + Vite + TypeScript dashboard
 
 Dependencies point one way: `simulator`, `experiments` and `frontend` use the backend through MQTT or HTTP. Schemas may be imported from `backend/app/schemas`; no other backend internals may.
 
-## 11. Conventions
+## 11. Running the infrastructure
+
+From the repository root. Services: `step-ca` 9000, `mosquitto` 8883, `postgres` 5432 (published on host port 5433), `ollama` 11434, `backend` 8000 (Compose profile `app`, needs `backend/Dockerfile`). All are published on 127.0.0.1 only.
+
+```
+python infra/scripts/create_env.py                                          # once
+docker compose --env-file .env -f infra/docker-compose.yml up -d
+docker compose --env-file .env -f infra/docker-compose.yml run --rm pki-certs   # reissue expired certificates
+.venv/Scripts/python infra/scripts/test_mtls.py                             # needs infra/requirements.txt
+```
+
+- Device certificates expire after 24 hours. Until runtime renewal exists, run `pki-certs` again before each day's work.
+- Two step-ca provisioners: `foe-gateway` (devices, max 24h, client auth only) and `foe-infra` (broker and backend, 90 days). Both have renewal disabled. The backend receives only the `foe-gateway` password.
+- `down -v` destroys the CA. The next `up` creates a new one and reissues every certificate.
+
+## 12. Conventions
 
 **Stack:** Python 3.11, FastAPI, Pydantic v2, SQLAlchemy 2.0 async, `cryptography`, scikit-learn, pytest, ruff. React + Vite + TypeScript for the dashboard. PostgreSQL, Mosquitto, step-ca and Ollama run in Docker Compose. The development host is Windows 11, so scripts that run in containers must use LF line endings and Python paths must use `pathlib`.
 
@@ -382,7 +413,7 @@ Dependencies point one way: `simulator`, `experiments` and `frontend` use the ba
 - Build one component at a time, with its tests, in the order below. Do not start the next phase unasked.
 - State what was verified by running it and what was not.
 
-## 12. Build order
+## 13. Build order
 
 1. `infra`: Compose stack, CA bootstrap, broker mTLS and ACLs
 2. Backend core: settings, enums, schemas, models, migrations

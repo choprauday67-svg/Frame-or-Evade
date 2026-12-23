@@ -1,0 +1,214 @@
+# Run from the repository root:
+#   docker compose --env-file .env -f infra/docker-compose.yml up -d
+name: frame-or-evade
+
+services:
+  # One-shot: creates the CA and applies provisioner policy before step-ca starts.
+  pki-init:
+    image: smallstep/step-ca:0.31.0
+    entrypoint: ["/bin/bash", "/scripts/init_pki.sh", "ca"]
+    environment:
+      STEP_CA_NAME: ${STEP_CA_NAME:?copy .env.example to .env}
+      STEP_CA_PASSWORD: ${STEP_CA_PASSWORD:?}
+      STEP_CA_PROVISIONER: ${STEP_CA_PROVISIONER:?}
+      STEP_CA_PROVISIONER_PASSWORD: ${STEP_CA_PROVISIONER_PASSWORD:?}
+      STEP_CA_INFRA_PASSWORD: ${STEP_CA_INFRA_PASSWORD:?}
+      DEVICE_CERT_TTL: ${DEVICE_CERT_TTL:?}
+    volumes:
+      - step-ca-data:/home/step
+      - ./scripts:/scripts:ro
+      - ./step-ca:/templates:ro
+
+  step-ca:
+    image: smallstep/step-ca:0.31.0
+    restart: unless-stopped
+    depends_on:
+      pki-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - step-ca-data:/home/step
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "step", "ca", "health", "--ca-url", "https://localhost:9000", "--root", "/home/step/certs/root_ca.crt"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # One-shot: issues missing or expiring certificates.
+  # Reissue later with: docker compose ... run --rm pki-certs
+  pki-certs:
+    image: smallstep/step-ca:0.31.0
+    # Root only to set file ownership on the mounted certificate directories.
+    user: "0:0"
+    entrypoint: ["/bin/bash", "/scripts/init_pki.sh", "certs"]
+    depends_on:
+      step-ca:
+        condition: service_healthy
+    environment:
+      STEP_CA_URL: https://step-ca:9000
+      STEP_CA_PROVISIONER: ${STEP_CA_PROVISIONER:?}
+      STEP_CA_PROVISIONER_PASSWORD: ${STEP_CA_PROVISIONER_PASSWORD:?}
+      STEP_CA_INFRA_PASSWORD: ${STEP_CA_INFRA_PASSWORD:?}
+      DEVICE_CERT_TTL: ${DEVICE_CERT_TTL:?}
+    volumes:
+      - step-ca-data:/home/step:ro
+      - ./scripts:/scripts:ro
+      - ./devices.txt:/devices.txt:ro
+      - ./certs/mosquitto:/out/mosquitto
+      - ./certs/backend:/out/backend
+      - ../simulator/.keys:/out/devices
+    networks: [edge]
+
+  mosquitto:
+    image: eclipse-mosquitto:2.0.23
+    restart: unless-stopped
+    depends_on:
+      pki-certs:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:8883:8883"
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/devices.acl:/mosquitto/config/devices.acl:ro
+      - ./certs/mosquitto:/mosquitto/certs:ro
+      - mosquitto-data:/mosquitto/data
+    networks: [edge]
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "8883"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+
+  postgres:
+    image: postgres:17.12
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    ports:
+      # Containers use postgres:5432; only the host-side port is configurable.
+      - "127.0.0.1:${POSTGRES_PUBLISHED_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  ollama:
+    image: ollama/ollama:0.40.25
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    networks: [internal]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # One-shot: a no-op when the model is already present.
+  ollama-pull:
+    image: ollama/ollama:0.40.25
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:?}"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks: [internal]
+
+  # Defined now, built in Phase 2: there is no backend/Dockerfile yet.
+  # Start it with: docker compose --profile app ...
+  backend:
+    profiles: [app]
+    build: ../backend
+    restart: unless-stopped
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+      step-ca:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+    # Listed one by one, not env_file, so the CA and infra provisioner passwords
+    # never reach the backend.
+    environment:
+      - APP_ENV
+      - LOG_LEVEL
+      - API_HOST
+      - API_PORT
+      - CORS_ORIGINS
+      - OPERATOR_API_TOKEN
+      - PIPELINE_CONFIG
+      - ALLOW_INSECURE_CONFIGS
+      - POSTGRES_HOST
+      - POSTGRES_PORT
+      - POSTGRES_DB
+      - POSTGRES_USER
+      - POSTGRES_PASSWORD
+      - MQTT_HOST
+      - MQTT_PORT
+      - MQTT_TOPIC_PREFIX
+      - MQTT_CLIENT_ID
+      - MQTT_CA_CERT_PATH
+      - MQTT_CLIENT_CERT_PATH
+      - MQTT_CLIENT_KEY_PATH
+      - STEP_CA_URL
+      - STEP_CA_FINGERPRINT
+      - STEP_CA_PROVISIONER
+      - STEP_CA_PROVISIONER_PASSWORD
+      - DEVICE_CERT_TTL
+      - RENEW_WINDOW_HOURS
+      - RENEW_TOKEN_TTL_SECONDS
+      - MAX_CLOCK_SKEW_SECONDS
+      - MAX_REPORT_AGE_SECONDS
+      - MAX_PAYLOAD_BYTES
+      - MAX_FREE_TEXT_CHARS
+      - COMMAND_SIGNING_KEY_PATH
+      - OLLAMA_BASE_URL
+      - OLLAMA_MODEL
+      - LLM_TEMPERATURE
+      - LLM_SEED
+      - LLM_NUM_CTX
+      - LLM_TIMEOUT_SECONDS
+      - RISK_WEIGHT_RULES
+      - RISK_WEIGHT_ML
+      - RISK_WEIGHT_SEMANTIC
+      - ML_MODEL_PATH
+      - ANOMALY_LOW_THRESHOLD
+      - ANOMALY_HIGH_THRESHOLD
+      - RISK_THRESHOLD_LOW
+      - RISK_THRESHOLD_HIGH
+      - APPROVAL_EXPIRY_HOURS
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./certs/backend:/certs:ro
+      - ../ml/models:/models:ro
+    networks: [edge, internal]
+
+networks:
+  # Reachable by devices
+  edge:
+  # Database and LLM: devices have no route here
+  internal:
+
+volumes:
+  step-ca-data:
+  mosquitto-data:
+  postgres-data:
+  ollama-data:

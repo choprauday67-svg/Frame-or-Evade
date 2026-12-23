@@ -1,0 +1,10 @@
+# Files used inside Linux containers must keep LF endings on Windows.
+* text=auto
+*.sh   text eol=lf
+*.py   text eol=lf
+*.yml  text eol=lf
+*.conf text eol=lf
+*.acl  text eol=lf
+*.tpl  text eol=lf
+*.txt  text eol=lf
+*.joblib binary

@@ -7,9 +7,7 @@
 *.crt
 *.csr
 *.p12
-/infra/step-ca/data/
-/infra/mosquitto/certs/
-/infra/mosquitto/data/
+/infra/certs/
 /simulator/.keys/
 
 # Python
