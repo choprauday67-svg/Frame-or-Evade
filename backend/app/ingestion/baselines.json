@@ -1,0 +1,27 @@
+{
+  "default": {
+    "ranges": {
+      "cpu_pct": {"normal": [0, 60], "critical": [0, 95]},
+      "mem_pct": {"normal": [0, 75], "critical": [0, 98]},
+      "temperature_c": {"normal": [5, 55], "critical": [-20, 85]},
+      "net_tx_kbps": {"normal": [0, 200], "critical": [0, 2000]},
+      "failed_auth_count": {"normal": [0, 3], "critical": [0, 20]}
+    },
+    "open_ports": [8883],
+    "firmware_version": "1.4.2",
+    "firmware_hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  },
+  "camera-001": {
+    "ranges": {
+      "cpu_pct": {"normal": [0, 75], "critical": [0, 98]},
+      "net_tx_kbps": {"normal": [0, 6000], "critical": [0, 20000]}
+    },
+    "open_ports": [554, 8883]
+  },
+  "gateway-001": {
+    "ranges": {
+      "net_tx_kbps": {"normal": [0, 10000], "critical": [0, 50000]}
+    },
+    "open_ports": [443, 8883]
+  }
+}

@@ -86,10 +86,10 @@ stage_ca() {
   fi
 }
 
-# issue CN DIR NAME PROVISIONER PASSWORD_FILE TTL REISSUE_BELOW OWNER [SAN...]
+# issue CN DIR NAME PROVISIONER PASSWORD_FILE TTL REISSUE_BELOW OWNER KEY_MODE [SAN...]
 issue() {
-  local cn=$1 dir=$2 name=$3 prov=$4 pw=$5 ttl=$6 below=$7 owner=$8
-  shift 8
+  local cn=$1 dir=$2 name=$3 prov=$4 pw=$5 ttl=$6 below=$7 owner=$8 key_mode=$9
+  shift 9
   local crt="$dir/$name.crt" key="$dir/$name.key" rc=0
 
   mkdir -p "$dir"
@@ -115,20 +115,35 @@ issue() {
   fi
 
   chown "$owner" "$dir" "$crt" "$key" "$dir/root_ca.crt"
+  chmod "$key_mode" "$key"
   chmod 0755 "$dir"
 }
 
 stage_certs() {
-  local mosquitto_uid=1883:1883 host_backend host_devices id
+  local mosquitto_uid=1883:1883 backend_gid=10001 host_backend host_devices id
   # Keys used from the host belong to whoever owns the mounted directory.
-  host_backend=$(stat -c %u:%g /out/backend)
+  # The backend container reads its keys through its own group (backend/Dockerfile).
+  host_backend=$(stat -c %u /out/backend):$backend_gid
   host_devices=$(stat -c %u:%g /out/devices)
 
   # A running broker keeps its old certificate until restarted.
   issue mosquitto /out/mosquitto server "$INFRA_PROVISIONER" "$INFRA_PW" \
-    "$INFRA_CERT_TTL" 168h "$mosquitto_uid" mosquitto localhost 127.0.0.1
+    "$INFRA_CERT_TTL" 168h "$mosquitto_uid" 0400 mosquitto localhost 127.0.0.1
   issue foe-backend /out/backend backend "$INFRA_PROVISIONER" "$INFRA_PW" \
-    "$INFRA_CERT_TTL" 168h "$host_backend" foe-backend
+    "$INFRA_CERT_TTL" 168h "$host_backend" 0440 foe-backend
+
+  # Signs commands sent to devices. Devices get only the public half.
+  local cmd_key=/out/backend/command_signing.key cmd_pub=/out/backend/command_signing.pub
+  if [[ ! -f "$cmd_key" || ! -f "$cmd_pub" ]]; then
+    step crypto keypair "$cmd_pub" "$cmd_key" --kty EC --curve P-256 \
+      --no-password --insecure --force 2>/dev/null
+    log "command signing key: created"
+  fi
+  chown "$host_backend" "$cmd_key" "$cmd_pub"
+  chmod 0440 "$cmd_key"
+  chmod 0444 "$cmd_pub"
+  mkdir -p /out/backend/devices
+  chmod 0755 /out/backend/devices
 
   while read -r id; do
     id=${id%$'\r'}
@@ -139,7 +154,10 @@ stage_certs() {
       return 1
     fi
     issue "$id" "/out/devices/$id" device "$STEP_CA_PROVISIONER" "$GATEWAY_PW" \
-      "$DEVICE_CERT_TTL" 1h "$host_devices" "$id"
+      "$DEVICE_CERT_TTL" 1h "$host_devices" 0400 "$id"
+    install -m 0444 "$cmd_pub" "/out/devices/$id/command_signing.pub"
+    # The backend registry needs public certificates only; never the key.
+    install -m 0444 "/out/devices/$id/device.crt" "/out/backend/devices/$id.crt"
   done </devices.txt
 
   log "STEP_CA_FINGERPRINT=$(step certificate fingerprint "$ROOT_CRT")"

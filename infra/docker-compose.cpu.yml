@@ -1,0 +1,5 @@
+# CPU fallback for machines without the NVIDIA container runtime:
+#   docker compose --env-file .env -f infra/docker-compose.yml -f infra/docker-compose.cpu.yml up -d
+services:
+  ollama:
+    deploy: !reset null

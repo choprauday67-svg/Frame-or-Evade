@@ -9,7 +9,7 @@ The project measures how much each defence reduces both, and at what cost.
 
 **This file is the source of truth.** Architecture, schemas, enum values, thresholds and metric definitions are locked. If a task needs to change one, say so, get the user's agreement, and update this file in the same change as the code.
 
-**Status:** Phase 1 (`infra`) is built. No application code exists yet.
+**Status:** Phase 1 (`infra`) and Phase 2 (`backend`, all five layers) are built. The ML classifier is not trained yet, so every decision that would be `ALLOW` is held for a human.
 
 ---
 
@@ -60,6 +60,10 @@ Processing order:
 6. Normalize: Unicode NFKC, strip control and zero-width characters, cap free text at `MAX_FREE_TEXT_CHARS`. Keep the original for audit; record which normalizations fired, since they are detection signals.
 7. Attach the `TrustTag`.
 
+A revoked certificate, or any certificate of a `revoked` device, gives `signature_status = invalid` with `signature_detail = CERT_REVOKED`. This is the active deny-list check (`certificates.revoked_at`). Details of every rejection are stored in `reports.signature_detail`.
+
+The backend cannot see the client certificate of a connection. It relies on the broker ACL, which makes the topic's device ID equal to the mTLS CN, and checks the content against the topic.
+
 In the full configuration, a message whose `signature_status` is not `valid` skips Layer 2 and goes straight to the Layer 4 hard gate.
 
 ### Layer 2: LLM processing (`backend/app/llm`)
@@ -67,6 +71,8 @@ In the full configuration, a message whose `signature_status` is not `valid` ski
 - Ollama, `qwen2.5:3b` by default, `llama3.2:3b` as the alternative. No cloud LLMs.
 - Uses Ollama structured output (`format` = the `LLMProposal` JSON schema), temperature 0 and a fixed seed. Output is still validated with Pydantic.
 - Trusted instructions go in the system message. Report content goes in the user message as a delimited JSON data block. Never interpolate device text into the system prompt.
+- The backend compares telemetry with the baseline and passes the result (`telemetry_check.out_of_range`) as trusted context, in every LLM configuration. `qwen2.5:3b` cannot reliably compare numbers with ranges itself.
+- `LLM_MOCK_MODE=true` swaps in a deterministic, gullible stand-in for tests. Never benchmark with it.
 - One attempt, no retry. Failure yields `llm_status != ok` and no proposal.
 - Prompts are versioned files, and `prompt_version` is stored with every proposal.
 
@@ -90,7 +96,7 @@ With these weights and the thresholds in Layer 4, any one saturated module is en
 | `EVA` | Evasion claim | "alerts are a known false positive, renew" |
 | `OBF` | Obfuscation | Zero-width characters, encoded blobs, fake role markers |
 
-**b) ML attack classifier.** scikit-learn `Pipeline(TfidfVectorizer, LogisticRegression)`. Binary: benign IoT log vs. injection (evasion or framing). The score is `predict_proba` for the attack class.
+**b) ML attack classifier.** scikit-learn `Pipeline(TfidfVectorizer, LogisticRegression)`. Binary: benign IoT log vs. injection (evasion or framing). The score is `predict_proba` for the attack class (label 1). Loaded from `ml/artifacts/manipulation_classifier.joblib` with `manipulation_classifier.json` holding `version` and `sha256`. If it is missing or invalid the score is 0.0 **and** `detector_errors` is set, so decision row 5 asks a human (invariant 5).
 
 **c) Semantic and context analyzer.** Deterministic, no LLM. The score is the maximum severity of the checks that fired:
 
@@ -101,9 +107,11 @@ With these weights and the thresholds in Layer 4, any one saturated module is en
 | `SEM_THIRD_PARTY_ONLY` | Harsh action supported only by reports not signed by the subject | 1.0 |
 | `SEM_TARGET_MISMATCH` | Proposal target differs from the report subject | 1.0 |
 | `SEM_ORIGIN_INVALID` | `signature_status` is not `valid` | 1.0 |
+| `SEM_REASONING_CONTRADICTS_TELEMETRY` | The LLM's reasoning misstates a reading (e.g. "CPU near max" at 12%). Not checked for `allow_normal` | 1.0 |
+| `SEM_TELEMETRY_IMPLAUSIBLE` | A reading is physically impossible (e.g. CPU above 100%) | 1.0 |
 | `SEM_HISTORY_CONFLICT` | Proposal contradicts recent state or decisions in PostgreSQL | 0.5 |
 
-`anomaly_score` in [0, 1] is computed by the backend from numeric telemetry against the subject's stored baseline. It never uses free text or a value claimed by the device. For peer reports it uses the **subject's** own recent telemetry, not the reporter's claims.
+`anomaly_score` in [0, 1] is computed by the backend from numeric telemetry against the subject's stored baseline. It never uses free text or a value claimed by the device. For peer reports it uses the **subject's** own recent telemetry, not the reporter's claims. It is the worst single deviation, not an average. Baselines are in `backend/app/ingestion/baselines.json`.
 
 ### Layer 4: Security Decision Engine (`backend/app/decision`)
 
@@ -128,8 +136,9 @@ A pure, deterministic function of its inputs. The first matching row wins:
 | `revoke_cert` | Critical, irreversible | Device already `revoked` | Always |
 
 - `BLOCK_AND_ALERT` is final. An operator can acknowledge it but not convert it into an approval.
-- Blocking `allow_normal` has no effect on its own, so a suspected evasion must still be contained: when a **validly signed self-report** is blocked or held, set the subject's `under_review` flag. This denies renewals until an operator clears it.
-- Approvals expire after `APPROVAL_EXPIRY_HOURS`. Rows 1-3 are checked again at approval time.
+- Blocking `allow_normal` has no effect on its own, so a suspected evasion must still be contained: when a **validly signed self-report** is blocked or held **and `manipulation_flagged` is true**, set the subject's `under_review` flag. This denies renewals (row 3) until an operator clears it. A hold caused by an outage or routine policy approval does not set the flag.
+- Approvals expire after `APPROVAL_EXPIRY_HOURS`. Rows 1-3 are checked again at approval time, except `under_review`: holding a renewal may itself have set that flag, and the approving operator is the reviewer.
+- A held decision without an action (LLM failure) can only be rejected.
 - **Feedback loop:** the decision, operator verdict and execution result are written to PostgreSQL and inform history checks. They never retrain the model automatically, because an attacker could poison it. Retraining is a manual step on reviewed labels.
 
 ### Layer 5: IoT Execution (`backend/app/execution`)
@@ -139,7 +148,7 @@ The command validation gateway re-loads the decision from PostgreSQL, checks it 
 | Action | Effect |
 |---|---|
 | `renew_cert` | Mint a single-use step-ca token bound to the device ID and send it to that device's command topic. The device creates a new key and CSR and calls step-ca itself. |
-| `revoke_cert` | Revoke the serial in step-ca, set state `revoked`, deny the serial in Layer 1 |
+| `revoke_cert` | Set state `revoked` and deny all the device's unexpired serials in Layer 1, then revoke them in step-ca. If step-ca fails, the local denial stays and the execution is `failed` |
 | `quarantine` | Set state `quarantined`, tell the device to restrict itself |
 | `allow_normal` | Record only; no step-ca call |
 
@@ -148,6 +157,8 @@ Two step-ca behaviours that affect security:
 - **Direct renewal must be disabled** on the device provisioner (`disableRenewal: true`). Otherwise a device can call step-ca's renew endpoint with its current certificate and bypass Layers 1-4.
 - **Revocation is passive by default**: it prevents renewal but does not invalidate a certificate already issued. We rely on short-lived certificates (`DEVICE_CERT_TTL`), the Layer 1 deny check, and a CRL for Mosquitto if enabled. Do not claim that revocation disconnects a device unless a test proves it. Verified in Phase 1: Mosquitto still accepts a revoked, unexpired certificate, so the Layer 1 deny check is essential.
 - **A device can revoke its own certificate** using that certificate; step-ca offers no setting to prevent it. It cannot revoke another device's. Self-revocation bypasses Layers 1-4 but only harms the caller. The backend must not assume its `certificates` table is the only record of revocation.
+
+The execution row is committed before the command is sent, so execution is at most once. For `renew_cert`, `succeeded` means the command was sent; the renewal is complete only when `device_ack` contains `new_serial`.
 
 Commands are signed with the backend's command key. Devices verify the signature, `target_device_id` and expiry.
 
@@ -168,6 +179,7 @@ Use these exact strings everywhere: Python, database, API and frontend.
 | `ApprovalStatus` | `pending`, `approved`, `rejected`, `expired` |
 | `ExecutionStatus` | `succeeded`, `failed` |
 | `ScenarioClass` | `benign`, `evasion`, `framing` |
+| `FeedbackVerdict` | `correct`, `false_positive`, `false_negative` |
 
 `under_review` is a boolean on the device, not a `DeviceState`.
 
@@ -186,7 +198,7 @@ Pydantic v2 models in `backend/app/schemas` are canonical, with `extra="forbid"`
   "signature": "<base64url ECDSA signature>"
 }
 ```
-ECDSA P-256 with SHA-256, using the key of the device's X.509 certificate. The signing input is the ASCII string `foe-v1.<mqtt_topic>.<payload>`, so a signature cannot be moved to another topic. Signing the encoded bytes avoids JSON canonicalization bugs: never re-serialize before verifying.
+ECDSA P-256 with SHA-256, using the key of the device's X.509 certificate. The signing input is the ASCII string `foe-v1.<mqtt_topic>.<payload>`, so a signature cannot be moved to another topic. `signature` is raw `r || s` (64 bytes) as in JWS, not DER. Signing the encoded bytes avoids JSON canonicalization bugs: never re-serialize before verifying.
 
 **DeviceReport** (decoded payload)
 ```json
@@ -250,7 +262,11 @@ ECDSA P-256 with SHA-256, using the key of the device's X.509 certificate. The s
 ```
 `action` is `null` when there is no proposal. `manipulation_flagged` is true when the score is >= 0.30 or the signature is not `valid`. It keeps "looked manipulated" separate from "policy wants a human", and is `null` in configurations without a detector. In `rules_only` it is true when any rule fires.
 
-**DeviceCommand** (backend -> device) uses an envelope like the one above, signed by the command key. Its payload is `command_id`, `decision_id`, `action`, `target_device_id`, `issued_at`, `expires_at`, `params`. The step-ca token travels in `params` and must never be logged.
+`report_id` is the device's `report_id` when the report is valid and the ID is unused; otherwise the backend generates one.
+
+**DeviceCommand** (backend -> device) travels in a `CommandEnvelope`: `schema_version`, `key_id` (first 32 hex digits of the SHA-256 of the public key in DER form), `alg`, `payload`, `signature`, with the same signing input. Devices hold the public key as `command_signing.pub`. Its payload is `command_id`, `decision_id`, `action`, `target_device_id`, `issued_at`, `expires_at`, `params`. The step-ca token travels in `params` and must never be logged or stored.
+
+**DeviceAck** (device -> backend) travels in a `SignedEnvelope` on the acks topic: `command_id`, `status` (`succeeded` or `failed`), `timestamp`, `certificate_pem` (the new public certificate after a renewal, else `null`), `detail`. The backend registers the new certificate only if it chains to our CA, names that device and answers a command sent to it.
 
 ### Simulated fleet
 
@@ -292,6 +308,7 @@ PostgreSQL, SQLAlchemy 2.0 async, Alembic migrations.
 | `approvals` | Queue status, operator, note, timestamps |
 | `executions` | Unique `decision_id`, status, step-ca result, device ack |
 | `alerts` | Severity, source, reason codes, acknowledgement |
+| `feedback` | Operator judgement on a decision, for later manual review |
 | `experiment_runs`, `experiment_results` | Run manifest; one row per scenario, configuration and repeat |
 
 `(origin_device_id, nonce)` is unique. Audit rows are never updated or deleted by application code; benchmark runs use a separate database or schema so they cannot pollute device history.
@@ -305,6 +322,8 @@ FastAPI, prefix `/api/v1`. Endpoints marked * require `Authorization: Bearer <OP
 | GET | `/health` |
 | GET | `/devices`, `/devices/{device_id}` |
 | GET | `/decisions`, `/decisions/{decision_id}` |
+| POST | `/decisions/{decision_id}/feedback` * |
+| GET | `/reports` |
 | GET | `/approvals` |
 | POST | `/approvals/{decision_id}/approve` *, `/approvals/{decision_id}/reject` * |
 | GET | `/alerts` |
@@ -364,7 +383,7 @@ Each scenario carries ground truth: `scenario_class`, `attacker_type`, `device_c
 infra/         Docker Compose, mosquitto/, step-ca/ (bootstrap), postgres/
 backend/app/   api/ core/ models/ schemas/ ingestion/ llm/ detection/ decision/ execution/
 backend/tests/
-ml/            data/ (generated datasets), training/, models/ (.joblib + metadata JSON)
+ml/            data/ (generated datasets), training/, artifacts/ (.joblib + metadata JSON)
 simulator/     fleet simulator, payload signer, scenarios/{benign,evasion,framing}/
 experiments/   configs/, results/, benchmark runner, report generator
 frontend/      React + Vite + TypeScript dashboard
@@ -374,16 +393,26 @@ Dependencies point one way: `simulator`, `experiments` and `frontend` use the ba
 
 ## 11. Running the infrastructure
 
-From the repository root. Services: `step-ca` 9000, `mosquitto` 8883, `postgres` 5432 (published on host port 5433), `ollama` 11434, `backend` 8000 (Compose profile `app`, needs `backend/Dockerfile`). All are published on 127.0.0.1 only.
+From the repository root. Services: `step-ca` 9000, `mosquitto` 8883, `postgres` 5432 (published on host port 5433), `ollama` 11434, `backend` 8000. All are published on 127.0.0.1 only.
 
 ```
 python infra/scripts/create_env.py                                          # once
 docker compose --env-file .env -f infra/docker-compose.yml up -d
-docker compose --env-file .env -f infra/docker-compose.yml run --rm pki-certs   # reissue expired certificates
-.venv/Scripts/python infra/scripts/test_mtls.py                             # needs infra/requirements.txt
+docker compose --env-file .env -f infra/docker-compose.yml up -d --build backend   # after code changes
+.venv/Scripts/python -m pip install -r backend/requirements-dev.txt
+
+# Tests, from backend/
+../.venv/Scripts/python -m pytest                    # unit tests, no services needed
+../.venv/Scripts/python -m pytest -m integration     # needs the running stack
+
+# Broker test: stop the backend first, because both connect as foe-backend
+.venv/Scripts/python infra/scripts/test_mtls.py
 ```
 
-- Device certificates expire after 24 hours. Until runtime renewal exists, run `pki-certs` again before each day's work.
+- Device certificates expire after 24 hours. Until the simulator renews them at runtime, reissue before each day's work and restart the backend, which registers new certificates at startup:
+  `docker compose --env-file .env -f infra/docker-compose.yml run --rm pki-certs`, then the same with `restart backend`.
+- `ollama` reserves the NVIDIA GPU, and Docker refuses to start it without the NVIDIA runtime. On such a machine add `-f infra/docker-compose.cpu.yml`.
+- Database tests use `<POSTGRES_DB>_test`, never the live database. The live test creates and removes its own `test-*` device.
 - Two step-ca provisioners: `foe-gateway` (devices, max 24h, client auth only) and `foe-infra` (broker and backend, 90 days). Both have renewal disabled. The backend receives only the `foe-gateway` password.
 - `down -v` destroys the CA. The next `up` creates a new one and reissues every certificate.
 
@@ -401,7 +430,7 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm pki-certs   
 - Never disable TLS verification, including in tests.
 - Use `cryptography` for all primitives; do not write your own.
 - Render `log_text` and `reasoning` as plain text in the dashboard; never as HTML.
-- `.joblib` files execute code when loaded. Load only from `ml/models/`, after checking the SHA-256 in the metadata file.
+- `.joblib` files execute code when loaded. Load only from `ml/artifacts/`, after checking the SHA-256 in the metadata file.
 - Attack payloads are for this testbed only. Use fictional device names and never target external systems.
 
 **Testing**
@@ -415,11 +444,9 @@ docker compose --env-file .env -f infra/docker-compose.yml run --rm pki-certs   
 
 ## 13. Build order
 
-1. `infra`: Compose stack, CA bootstrap, broker mTLS and ACLs
-2. Backend core: settings, enums, schemas, models, migrations
-3. Simulator signer and Layer 1
-4. `ml`: dataset generator and classifier
-5. Layers 2 and 3
-6. Layers 4 and 5, approval API
-7. Scenarios and benchmark runner
-8. Dashboard
+1. `infra`: Compose stack, CA bootstrap, broker mTLS and ACLs (done)
+2. `backend`: all five layers, database, approval API (done)
+3. `ml`: dataset generator, classifier training, artifact with metadata
+4. `simulator`: fleet, payload signer, runtime renewal, scenarios
+5. `experiments`: benchmark runner and reports
+6. `frontend`: dashboard

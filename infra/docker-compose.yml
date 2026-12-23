@@ -107,9 +107,22 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:11434:11434"
+    environment:
+      # A cold load can exceed LLM_TIMEOUT_SECONDS, so keep the model in memory.
+      OLLAMA_KEEP_ALIVE: 1h
     volumes:
       - ollama-data:/root/.ollama
     networks: [internal]
+    # Docker refuses to start this service if the NVIDIA runtime is missing. On a
+    # machine without one, add: -f infra/docker-compose.cpu.yml
+    # If the runtime exists but the GPU is unusable, Ollama itself falls back to CPU.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     healthcheck:
       test: ["CMD", "ollama", "list"]
       interval: 5s
@@ -127,11 +140,9 @@ services:
         condition: service_healthy
     networks: [internal]
 
-  # Defined now, built in Phase 2: there is no backend/Dockerfile yet.
-  # Start it with: docker compose --profile app ...
   backend:
-    profiles: [app]
     build: ../backend
+    image: frame-or-evade/backend:dev
     restart: unless-stopped
     depends_on:
       mosquitto:
@@ -145,8 +156,10 @@ services:
       ollama-pull:
         condition: service_completed_successfully
     # Listed one by one, not env_file, so the CA and infra provisioner passwords
-    # never reach the backend.
+    # never reach the backend. STEP_CA_PROVISIONER_PASSWORD is what lets Layer 5
+    # authorize renewals and revocations.
     environment:
+      - DEVICE_LIST_PATH=/config/devices.txt
       - APP_ENV
       - LOG_LEVEL
       - API_HOST
@@ -168,7 +181,6 @@ services:
       - MQTT_CLIENT_CERT_PATH
       - MQTT_CLIENT_KEY_PATH
       - STEP_CA_URL
-      - STEP_CA_FINGERPRINT
       - STEP_CA_PROVISIONER
       - STEP_CA_PROVISIONER_PASSWORD
       - DEVICE_CERT_TTL
@@ -185,10 +197,13 @@ services:
       - LLM_SEED
       - LLM_NUM_CTX
       - LLM_TIMEOUT_SECONDS
+      - LLM_MOCK_MODE
       - RISK_WEIGHT_RULES
       - RISK_WEIGHT_ML
       - RISK_WEIGHT_SEMANTIC
       - ML_MODEL_PATH
+      - SUBJECT_TELEMETRY_MAX_AGE_SECONDS
+      - HISTORY_REPORT_COUNT
       - ANOMALY_LOW_THRESHOLD
       - ANOMALY_HIGH_THRESHOLD
       - RISK_THRESHOLD_LOW
@@ -197,8 +212,10 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
+      # CA root, client certificate, command signing key, devices' PUBLIC certificates
       - ./certs/backend:/certs:ro
-      - ../ml/models:/models:ro
+      - ./devices.txt:/config/devices.txt:ro
+      - ../ml/artifacts:/ml/artifacts:ro
     networks: [edge, internal]
 
 networks:
