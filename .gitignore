@@ -1,0 +1,32 @@
+# Secrets and key material: never commit
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+/infra/step-ca/data/
+/infra/mosquitto/certs/
+/infra/mosquitto/data/
+/simulator/.keys/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+
+# Frontend
+node_modules/
+/frontend/dist/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
