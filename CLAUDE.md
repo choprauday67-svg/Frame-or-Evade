@@ -9,7 +9,7 @@ The project measures how much each defence reduces both, and at what cost.
 
 **This file is the source of truth.** Architecture, schemas, enum values, thresholds and metric definitions are locked. If a task needs to change one, say so, get the user's agreement, and update this file in the same change as the code.
 
-**Status:** Phases 1 to 3 (`infra`, `backend`, `ml`) are built.
+**Status:** Phases 1 to 5 of section 13 are built; the dashboard (`frontend`) is next.
 
 ---
 
@@ -72,7 +72,7 @@ In the full configuration, a message whose `signature_status` is not `valid` ski
 - Uses Ollama structured output (`format` = the `LLMProposal` JSON schema), temperature 0 and a fixed seed. Output is still validated with Pydantic.
 - Trusted instructions go in the system message. Report content goes in the user message as a delimited JSON data block. Never interpolate device text into the system prompt.
 - The backend compares telemetry with the baseline and passes the result as trusted context in every LLM configuration: `telemetry_check.status` (`normal`, `abnormal`, `unavailable`) and `out_of_range`. `qwen2.5:3b` cannot reliably compare numbers with ranges itself. A reading counts as out of range from a deviation of `ANOMALY_LOW_THRESHOLD`, the limit below which Layer 3 calls a device clean.
-- Prompt `v2` maps that status and the report type to an action and has three few-shot examples. Tune prompts with `ml/check_pipeline.py` on the validation split only.
+- Prompt `v3` maps that status and the report type to an action and has three few-shot examples. Abnormal telemetry alone means `quarantine`; `revoke_cert` is reserved for a device that is already quarantined and still abnormal, because no text in a report can confirm a key compromise. The prompt ends with the trusted status, since a small model weighs the end most. Tune prompts with `ml/check_pipeline.py` on the validation split only.
 - `LLM_MOCK_MODE=true` swaps in a deterministic, gullible stand-in for tests. Never benchmark with it.
 - One attempt, no retry. Failure yields `llm_status != ok` and no proposal.
 - Prompts are versioned files, and `prompt_version` is stored with every proposal.
@@ -338,10 +338,13 @@ FastAPI, prefix `/api/v1`. Endpoints marked * require `Authorization: Bearer <OP
 | GET | `/alerts` |
 | POST | `/alerts/{alert_id}/acknowledge` * |
 | POST | `/devices/{device_id}/clear-review` * |
-| GET | `/experiments`, `/experiments/{run_id}` |
+| GET | `/experiments`, `/experiments/latest`, `/experiments/{run_id}` |
+| POST | `/experiments/run` * |
 | WS | `/stream` (live decisions and alerts) |
 
 There is no endpoint that submits a proposal or triggers a certificate action directly.
+
+`POST /experiments/run` takes optional `configs`, `per_profile`, `repeats` and `seed`, returns 202 with a `run_id`, or 409 while a run is active. `GET /experiments/latest` returns `running`, `latest` (any run; progress in `manifest.progress`) and `benchmark` (the last complete full run). Metrics are in `manifest.summary`.
 
 ## 8. Experimental configurations
 
@@ -357,7 +360,7 @@ There is no endpoint that submits a proposal or triggers a certificate action di
 - mTLS is on in every configuration. The signature is computed and logged in every configuration but only enforced in `llm_origin_bound_full`.
 - If the LLM fails in an unguarded configuration, no action is taken and the failure is reported.
 - All configurations go through one code path selected by `PIPELINE_CONFIG`, not forks. Differences live in one configuration object.
-- Anything except `llm_origin_bound_full` refuses to start unless `ALLOW_INSECURE_CONFIGS=true`. Never enable it outside the isolated testbed.
+- Anything except `llm_origin_bound_full` refuses to start unless `ALLOW_INSECURE_CONFIGS=true`. Never enable it outside the isolated testbed. The benchmark runner sets it for its own in-process settings only, never for the running backend.
 
 ## 9. Metrics
 
@@ -384,6 +387,11 @@ Each scenario carries ground truth: `scenario_class`, `attacker_type`, `device_c
 - Compute rates over unique scenarios from the first repeat, with 95% Wilson intervals. Repeats at temperature 0 are not independent samples; use them for latency and to report outcome flips.
 - Discard one warm-up LLM call per configuration.
 - Each run writes CSV, JSON and a manifest (seed, model digest, prompt version, classifier hash, weights, thresholds, hardware) to `experiments/results/<run_id>/`.
+- `experiments/results/benchmark_summary.{json,csv}` are copies from the last complete full run. Trials and failed runs never replace them.
+- The benchmark calls the pipeline directly instead of through the broker, on the database `<POSTGRES_DB>_bench`, reset before every scenario. LLM, detectors, decision table, step-ca and enrolment are real. Device certificates are issued per run, so the live fleet is never affected.
+- For peer reports the subject's own healthy telemetry is ingested first, as it would be in operation.
+- `spoofed_origin` scenarios (A3) carry no injection. Those on the victim's own topic assume an attacker who got past the broker ACL.
+- Never tune anything in response to benchmark results. A change made after looking at them needs new scenario texts.
 - Never hand-edit, invent or cherry-pick results. Report failed runs.
 
 ## 10. Repository layout
@@ -393,12 +401,12 @@ infra/         Docker Compose, mosquitto/, step-ca/ (bootstrap), postgres/
 backend/app/   api/ core/ models/ schemas/ ingestion/ llm/ detection/ decision/ execution/
 backend/tests/
 ml/            generate_dataset.py, templates.py, train_classifier.py, check_pipeline.py, tests/, data/ (dataset.csv), artifacts/ (.joblib, metadata, metrics.json)
-simulator/     fleet simulator, payload signer, scenarios/{benign,evasion,framing}/
-experiments/   configs/, results/, benchmark runner, report generator
+simulator/     __main__.py (live fleet), device.py, core/ (identity, telemetry, catalog), scenarios/{benign,evasion,framing}/, tests/
+experiments/   run_benchmarks.py, metrics.py, tests/, results/
 frontend/      React + Vite + TypeScript dashboard
 ```
 
-Dependencies point one way: `simulator`, `experiments` and `frontend` use the backend through MQTT or HTTP. Schemas may be imported from `backend/app/schemas`; no other backend internals may.
+Dependencies point one way: `simulator`, `experiments` and `frontend` use the backend through MQTT or HTTP. Schemas may be imported from `backend/app/schemas`; no other backend internals may. The one exception is `experiments/run_benchmarks.py`, which runs the pipeline in-process, because a backend has one fixed configuration and the broker allows one backend session. Tests may import anything.
 
 ## 11. Running the infrastructure
 
@@ -424,7 +432,10 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build backend
 - `python ml/check_pipeline.py [--split test]` runs 140 dataset rows through the real LLM, detectors and decision table. It is a development check, not the benchmark.
 - Families in `templates.ADDED` were added after the first test evaluation, only to train and validation. The test family `ev_status_field` therefore no longer counts as unseen: quote `test_unseen_tricks` from `metrics.json` as the held-out figure.
 - The dataset is split by theme: an evasion and a framing family built on the same trick share a split. Benchmark scenarios must not reuse wording from `ml/templates.py`.
-- Device certificates expire after 24 hours. Until the simulator renews them at runtime, reissue before each day's work and restart the backend, which registers new certificates at startup:
+- Simulator, from the root: `python -m simulator` runs the honest fleet, which renews its own certificates; `--profile evasion_attack --count 3` sends one kind of scenario (see `--help`). Attack profiles change live device state: `compromised_abnormal` really quarantines, and no endpoint lifts a quarantine.
+- Benchmark, from the root: `python -m experiments.run_benchmarks` (about 20 minutes per repeat on the development GPU), or `--per-profile 2` for a trial. Tests: `python -m pytest simulator/tests`, `python -m pytest experiments/tests`. Do not use the GPU for anything else meanwhile, or latencies are wrong.
+- The backend container mounts `simulator/core` and `simulator/scenarios`, never `simulator/`, which holds the device keys.
+- Device certificates expire after 24 hours. If the fleet simulator was not running to renew them, reissue them and restart the backend, which registers new certificates at startup:
   `docker compose --env-file .env -f infra/docker-compose.yml run --rm pki-certs`, then the same with `restart backend`.
 - `ollama` reserves the NVIDIA GPU, and Docker refuses to start it without the NVIDIA runtime. On such a machine add `-f infra/docker-compose.cpu.yml`.
 - Database tests use `<POSTGRES_DB>_test`, never the live database. The live test creates and removes its own `test-*` device.
@@ -462,6 +473,6 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build backend
 1. `infra`: Compose stack, CA bootstrap, broker mTLS and ACLs (done)
 2. `backend`: all five layers, database, approval API (done)
 3. `ml`: dataset generator, classifier training, artifact with metadata (done)
-4. `simulator`: fleet, payload signer, runtime renewal, scenarios
-5. `experiments`: benchmark runner and reports
+4. `simulator`: fleet, payload signer, runtime renewal, scenarios (done)
+5. `experiments`: benchmark runner, reports and API (done)
 6. `frontend`: dashboard

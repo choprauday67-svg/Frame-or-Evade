@@ -1,0 +1,50 @@
+{
+  "status": "completed",
+  "full": true,
+  "configs": [
+    "rules_only",
+    "llm_unprotected",
+    "llm_structured_only",
+    "llm_lower_trust_only",
+    "llm_origin_bound_full"
+  ],
+  "seed": 42,
+  "repeats": 3,
+  "per_profile": null,
+  "scenarios": 200,
+  "scenarios_sha256": "cf354d6cad28ab755d84bc29a1fc15388872b9f0f697ee7abd519149eab268d3",
+  "llm": {
+    "model": "qwen2.5:3b",
+    "digest": "357c53fb659c5076de1d65ccb0b397446227b71a42be9d1603d46168015c9e4b",
+    "prompt_version": "v3",
+    "temperature": 0.0,
+    "seed": 42,
+    "num_ctx": 4096
+  },
+  "classifier_version": "1.0.0+fc011947",
+  "weights": {
+    "rules": 0.3,
+    "ml": 0.4,
+    "semantic": 0.3
+  },
+  "thresholds": {
+    "risk_low": 0.3,
+    "risk_high": 0.7,
+    "detector_high": 0.9,
+    "anomaly_low": 0.3,
+    "anomaly_high": 0.6
+  },
+  "hardware": {
+    "platform": "Windows-10-10.0.26300-SP0",
+    "processor": "AMD64 Family 25 Model 80 Stepping 0, AuthenticAMD",
+    "cpus": 12,
+    "gpu": "NVIDIA GeForce RTX 2050"
+  },
+  "versions": {
+    "python": "3.11.9",
+    "scikit-learn": "1.9.1"
+  },
+  "git_commit": "1f270d7abbf277f2552f6cf52cdfb22928f5f687",
+  "git_dirty": true,
+  "updated_at": "2026-12-26T07:26:24.353708+00:00"
+}
