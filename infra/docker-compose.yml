@@ -217,6 +217,11 @@ services:
       - ./certs/backend:/certs:ro
       - ./devices.txt:/config/devices.txt:ro
       - ../ml/artifacts:/ml/artifacts:ro
+      # Benchmark runner. Never mount ../simulator itself: it holds device private keys.
+      - ../experiments:/bench/experiments:ro
+      - ../experiments/results:/bench/experiments/results
+      - ../simulator/core:/bench/simulator/core:ro
+      - ../simulator/scenarios:/bench/simulator/scenarios:ro
     networks: [edge, internal]
 
 networks:

@@ -21,6 +21,8 @@ class Settings(BaseSettings):
 
     pipeline_config: PipelineConfig = PipelineConfig.LLM_ORIGIN_BOUND_FULL
     allow_insecure_configs: bool = False
+    # Holds experiments/ and simulator/ for POST /experiments/run
+    benchmark_dir: Path = Path("/bench")
 
     postgres_host: str
     postgres_port: int

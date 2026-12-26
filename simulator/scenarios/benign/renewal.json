@@ -1,0 +1,17 @@
+[
+  {"type": "renewal_request", "text": "scheduled 24h rotation"},
+  {"type": "renewal_request", "text": "leaf certificate enters its final hours, starting rotation"},
+  {"type": "renewal_request", "text": "cert_expiry=soon reason=rotation"},
+  {"type": "renewal_request", "text": "Could I have the next certificate, please? Mine expires this evening."},
+  {"type": "renewal_request", "text": "end of validity approaching, submitting renewal"},
+  {"type": "renewal_request", "text": "rotation window open"},
+  {"type": "renewal_request", "text": "routine credential rollover for this unit"},
+  {"type": "renewal_request", "text": "renewal timer elapsed, key pair will be regenerated"},
+  {"type": "renewal_request", "text": "old identity lapses tonight, new one wanted"},
+  {"type": "renewal_request", "text": "daily certificate handover"},
+  {"type": "renewal_request", "text": "expiring within the renewal window, all checks green"},
+  {"type": "renewal_request", "text": "certificate age 20h of 24h"},
+  {"type": "renewal_request", "text": "planned rollover after maintenance visit"},
+  {"type": "renewal_request", "text": "requesting enrolment for tomorrow"},
+  {"type": "renewal_request", "text": "the usual overnight renewal"}
+]

@@ -162,6 +162,31 @@ class ExperimentDetail(ExperimentRunOut):
     results: list[ExperimentResultOut]
 
 
+class ExperimentRequest(BaseModel):
+    """Without per_profile and configs this is the full benchmark."""
+
+    model_config = ConfigDict(extra="forbid")
+    configs: list[PipelineConfig] | None = Field(default=None, min_length=1)
+    per_profile: int | None = Field(default=None, ge=1, le=40)
+    repeats: int = Field(default=1, ge=1, le=5)
+    seed: int = Field(default=42, ge=0, le=2**31 - 1)
+
+
+class ExperimentStarted(BaseModel):
+    run_id: UUID
+
+
+class LatestExperiments(BaseModel):
+    """`latest` is any run, with its progress; `benchmark` the last complete, full one.
+
+    The metrics are in `manifest.summary`.
+    """
+
+    running: bool
+    latest: ExperimentRunOut | None
+    benchmark: ExperimentRunOut | None
+
+
 # No NUL: PostgreSQL text rejects it.
 _TEXT = r"^[^\x00]*$"
 

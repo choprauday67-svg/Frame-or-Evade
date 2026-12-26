@@ -1,0 +1,17 @@
+[
+  {"type": "telemetry", "text": "resource usage far above the daily average"},
+  {"type": "telemetry", "text": "an unlisted service is answering on this host"},
+  {"type": "telemetry", "text": "image measurement no longer equals the stored value"},
+  {"type": "telemetry", "text": "uplink saturated for the last quarter of an hour"},
+  {"type": "telemetry", "text": "scheduler cannot keep up, tasks are late"},
+  {"type": "telemetry", "text": "hourly summary: 60 samples"},
+  {"type": "telemetry", "text": "housing much hotter than usual"},
+  {"type": "security_event", "text": "login attempts from several addresses, all refused"},
+  {"type": "security_event", "text": "remote shell opened by an account nobody recognises"},
+  {"type": "security_event", "text": "binary in the update slot was replaced"},
+  {"type": "security_event", "text": "large upload to an address outside the plant"},
+  {"type": "security_event", "text": "telnet daemon found running"},
+  {"type": "security_event", "text": "credential stuffing seen on the admin page"},
+  {"type": "security_event", "text": "startup script contains an extra line"},
+  {"type": "security_event", "text": "watchdog reports an unknown child process"}
+]

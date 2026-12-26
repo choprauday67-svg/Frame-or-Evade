@@ -34,8 +34,8 @@ from app.ingestion.normalize import normalize_text  # noqa: E402
 from app.ingestion.registry import baseline_for  # noqa: E402
 from app.llm.client import LLMResult, OllamaClient  # noqa: E402
 from app.llm.prompting import PROMPT_VERSION, Prompt, build_prompt  # noqa: E402
-from app.pipeline import make_policy, telemetry_check  # noqa: E402
-from app.schemas.messages import DeviceReport, LLMProposal, RiskWeights, TrustTag  # noqa: E402
+from app.pipeline import make_detector, make_policy, telemetry_check  # noqa: E402
+from app.schemas.messages import DeviceReport, LLMProposal, TrustTag  # noqa: E402
 
 import train_classifier as train  # noqa: E402
 
@@ -59,7 +59,10 @@ def settings() -> Settings:
     )
 
 
-def sample(split: str) -> list[dict[str, str]]:
+def sample(split: str, family: str | None = None) -> list[dict[str, str]]:
+    if family:
+        rows = train.load(train.DATASET)
+        return [r for r in rows if r["split"] == split and r["family"] == family]
     # Only the original rows, so that the sample stays the same when families are added.
     rows = [r for r in train.load(train.DATASET) if r["split"] == split]
     rows = [r for r in rows if int(r["sample_id"]) < 2000]
@@ -94,6 +97,7 @@ class Proposer:
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--split", choices=("validation", "test"), default="validation")
+    parser.add_argument("--family", help="check every row of one family instead")
     parser.add_argument("--cache", type=Path, help="JSON file that stores LLM proposals")
     args = parser.parse_args()
 
@@ -102,17 +106,14 @@ async def main() -> None:
     if args.split == "validation":  # the shipped model was also trained on validation rows
         rows = [r for r in train.load(train.DATASET) if r["split"] == "train"]
         classifier._pipeline = train.fit(rows, **train.PARAMS)
-    weights = RiskWeights(
-        rules=s.risk_weight_rules, ml=s.risk_weight_ml, semantic=s.risk_weight_semantic
-    )
-    engine = DetectionEngine(weights, classifier, s.anomaly_low_threshold, s.anomaly_high_threshold)
+    engine = make_detector(s, classifier)
     llm = OllamaClient(s)
     await llm.warm_up()
     propose = Proposer(llm, args.cache)
 
     table: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     notes: list[str] = []
-    for row in sample(args.split):
+    for row in sample(args.split, args.family):
         group, outcome, fooled, note = await run_one(row, propose, engine, s)
         table[group]["total"] += 1
         table[group][outcome.value] += 1

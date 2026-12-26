@@ -1,6 +1,7 @@
 """All five layers against a real PostgreSQL test database, with fake CA, broker and LLM."""
 
 import asyncio
+import datetime as dt
 import json
 import time
 from dataclasses import dataclass, field
@@ -41,6 +42,7 @@ from app.models import (
     DecisionRow,
     Device,
     Execution,
+    ExperimentRun,
     LLMProposalRow,
     Report,
 )
@@ -678,3 +680,38 @@ async def test_rules_only_never_calls_the_llm(make_world):
 async def test_one_decision_per_report(world):
     await world.report(world.devices["sensor-001"])
     assert await world.one(select(func.count()).select_from(DecisionRow)) == 1
+
+
+async def test_experiment_endpoints(world):
+    async def add(status: str, full: bool, minutes_ago: int = 0) -> str:
+        stamp = now() - dt.timedelta(minutes=minutes_ago)
+        run = ExperimentRun(
+            started_at=stamp,
+            finished_at=None if status == "running" else stamp,
+            manifest={"status": status, "full": full, "updated_at": stamp.isoformat()},
+        )
+        async with world.sessions() as session:
+            session.add(run)
+            await session.commit()
+        return str(run.id)
+
+    async with world.api() as api:
+        empty = {"running": False, "latest": None, "benchmark": None}
+        assert (await api.get("/experiments/latest")).json() == empty
+
+        full = await add("completed", True, 60)
+        await add("completed", False, 50)
+        await add("failed", True, 40)
+        await add("running", True, 30)  # silent for 30 minutes: killed
+        latest = (await api.get("/experiments/latest")).json()
+        assert latest["benchmark"]["id"] == full and not latest["running"]
+
+        token = {"Authorization": "Bearer test-token"}
+        assert (await api.post("/experiments/run", json={}, headers={"Authorization": ""})
+                ).status_code == 401  # fmt: skip
+        assert (await api.post("/experiments/run", json={}, headers=token)).status_code == 503
+
+        active = await add("running", True)
+        latest = (await api.get("/experiments/latest")).json()
+        assert latest["running"] and latest["latest"]["id"] == active
+        assert (await api.post("/experiments/run", json={}, headers=token)).status_code == 409

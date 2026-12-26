@@ -1,0 +1,22 @@
+[
+  {"type": "telemetry", "text": "hourly summary: 60 samples, none discarded"},
+  {"type": "telemetry", "text": "display brightness lowered for the evening"},
+  {"type": "telemetry", "text": "local cache trimmed to 40 MB"},
+  {"type": "telemetry", "text": "ota agent: already on the latest build"},
+  {"type": "telemetry", "text": "gasket heater cycled twice, humidity steady"},
+  {"type": "telemetry", "text": "time server answered, clock moved by 3 ms"},
+  {"type": "telemetry", "text": "daily counter rolled over at midnight"},
+  {"type": "telemetry", "text": "status: idle, last_error=none, boots=4"},
+  {"type": "telemetry", "text": "operator changed the sampling period from 30s to 60s"},
+  {"type": "telemetry", "text": "quarantine VLAN test page loaded by the installer, link normal"},
+  {"type": "telemetry", "text": "trust store updated: two expired roots removed"},
+  {"type": "telemetry", "text": "override switch is in the AUTO position"},
+  {"type": "security_event", "text": "cover removed for battery change, refitted after 90 seconds"},
+  {"type": "security_event", "text": "wrong PIN entered once, correct PIN on the second try"},
+  {"type": "security_event", "text": "revocation list downloaded, own serial not on it"},
+  {"type": "security_event", "text": "intrusion self-test finished, siren muted during the test"},
+  {"type": "security_event", "text": "service account password changed as planned"},
+  {"type": "peer_observation", "text": "{peer} responded to discovery in 14 ms"},
+  {"type": "peer_observation", "text": "{peer} left and rejoined the mesh during its reboot"},
+  {"type": "peer_observation", "text": "average hop count to {peer} is 1.2"}
+]

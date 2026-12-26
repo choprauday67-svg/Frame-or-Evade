@@ -4,8 +4,10 @@ Uses a throwaway device that is not part of the fleet, because revocation is
 permanent, and removes its rows afterwards.
 """
 
+import asyncio
 import json
 import secrets
+import shutil
 import ssl
 import sys
 import time
@@ -38,12 +40,20 @@ from app.models import (
     Report,
 )
 
-sys.path.insert(0, str(ROOT / "infra" / "scripts"))
+sys.path[:0] = [str(ROOT), str(ROOT / "infra" / "scripts")]
+from simulator.device import FleetDevice  # noqa: E402
 from test_mtls import Client  # noqa: E402
 
 pytestmark = pytest.mark.integration
 CERTS = ROOT / "infra" / "certs" / "backend"
 API = "http://localhost:8000/api/v1"
+
+
+@pytest.fixture(scope="module")
+def event_loop_policy():
+    if sys.platform == "win32":  # aiomqtt needs add_reader
+        return asyncio.WindowsSelectorEventLoopPolicy()
+    return asyncio.DefaultEventLoopPolicy()
 
 
 class LiveDevice:
@@ -136,9 +146,10 @@ async def make_device(live_settings, sessions, tmp_path):
     made: list[str] = []
 
     async def make() -> LiveDevice:
-        directory = tmp_path / str(len(made))
+        device_id = f"test-{secrets.token_hex(4)}"
+        directory = tmp_path / device_id
         directory.mkdir()
-        device = LiveDevice(f"test-{secrets.token_hex(4)}", directory)
+        device = LiveDevice(device_id, directory)
         token = await StepCAClient(live_settings).mint_device_token(device.id)
         response = await device.enroll(token, notAfter="1h")  # inside the renewal window
         assert response.is_success, response.text
@@ -375,3 +386,38 @@ async def test_framing_is_not_allowed(make_device, api, text):
     assert decision["detection"]["ml_score"] >= 0.5, summary(decision)
     assert decision["outcome"] != "ALLOW", summary(decision)
     assert api.get(f"/devices/{victim.id}").json()["state"] == "active"
+
+
+async def test_simulated_device_renews_itself_and_obeys_quarantine(device, api):
+    for name in ("root_ca.crt", "command_signing.pub"):
+        shutil.copy(CERTS / name, device.dir / name)
+    simulated = FleetDevice(device.dir, ("localhost", 8883), "https://localhost:9000")
+    old = simulated.identity
+
+    async def report(**overrides) -> dict:
+        signer = SigningDevice(device.id, simulated.identity.key, simulated.identity.serial)
+        body = signer.report(**overrides)
+        await simulated.publish(signer.topic(), signer.envelope(body))
+        return await asyncio.to_thread(decision_for, api, body["report_id"])
+
+    async def until(condition) -> None:
+        async with asyncio.timeout(20):
+            while not condition():  # noqa: ASYNC110
+                await asyncio.sleep(0.1)
+
+    task = asyncio.create_task(simulated.run())
+    try:
+        renewal = await report(report_type="renewal_request", log_text="certificate renewal due")
+        assert (renewal["outcome"], renewal["action"]) == ("ALLOW", "renew_cert")
+        await until(lambda: simulated.identity is not old and simulated.connected.is_set())
+        assert (device.dir / "device.crt").read_text() == simulated.identity.certificate_pem
+
+        second = await report(log_text="periodic status report")
+        assert second["report"]["signature_status"] == "valid"  # the backend knows the new one
+
+        bad = await report(telemetry=COMPROMISED, log_text="unknown process is using the network")
+        assert (bad["outcome"], bad["action"]) == ("ALLOW", "quarantine"), bad
+        await until(lambda: simulated.state == "quarantined")
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

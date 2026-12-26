@@ -27,6 +27,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.benchmark import BenchmarkBusy, BenchmarkUnavailable
 from app.core.enums import ApprovalStatus, Outcome
 from app.decision import approvals
 from app.execution.gateway import NotExecutable
@@ -50,6 +51,8 @@ from app.schemas import api as out
 router = APIRouter(prefix="/api/v1")
 _bearer = HTTPBearer(auto_error=False)
 Limit = Annotated[int, Query(ge=1, le=500)]
+# The runner updates its row after every scenario; silence means it was killed.
+BENCHMARK_SILENCE = dt.timedelta(minutes=5)
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
@@ -295,6 +298,54 @@ async def list_experiments(session: Session, limit: Limit = 50):
             select(ExperimentRun).order_by(ExperimentRun.started_at.desc()).limit(limit)
         )
     ).all()
+
+
+def _is_running(run: ExperimentRun | None) -> bool:
+    if run is None or run.finished_at is not None:
+        return False
+    updated = dt.datetime.fromisoformat(run.manifest["updated_at"])
+    return dt.datetime.now(dt.UTC) - updated < BENCHMARK_SILENCE
+
+
+async def _latest_run(session: AsyncSession) -> ExperimentRun | None:
+    return await session.scalar(
+        select(ExperimentRun).order_by(ExperimentRun.started_at.desc()).limit(1)
+    )
+
+
+@router.post(
+    "/experiments/run",
+    response_model=out.ExperimentStarted,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=OPERATOR,
+)
+async def run_experiment(request: Request, body: out.ExperimentRequest, session: Session):
+    """Start a benchmark in the background. Follow it with GET /experiments/latest."""
+    if _is_running(await _latest_run(session)):  # perhaps started from the command line
+        raise HTTPException(status.HTTP_409_CONFLICT, "a benchmark is already running")
+    try:
+        return out.ExperimentStarted(run_id=await request.app.state.benchmark.start(body))
+    except BenchmarkBusy as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc)) from exc
+    except BenchmarkUnavailable as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+
+
+# Declared before /experiments/{run_id}, which would otherwise match "latest".
+@router.get("/experiments/latest", response_model=out.LatestExperiments)
+async def latest_experiments(request: Request, session: Session):
+    latest = await _latest_run(session)
+    benchmark = await session.scalar(
+        select(ExperimentRun)
+        .where(
+            ExperimentRun.manifest["status"].astext == "completed",
+            ExperimentRun.manifest["full"].astext == "true",
+        )
+        .order_by(ExperimentRun.started_at.desc())
+        .limit(1)
+    )
+    running = request.app.state.benchmark.running or _is_running(latest)
+    return out.LatestExperiments(running=running, latest=latest, benchmark=benchmark)
 
 
 @router.get("/experiments/{run_id}", response_model=out.ExperimentDetail)

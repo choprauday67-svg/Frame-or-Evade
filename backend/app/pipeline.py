@@ -20,13 +20,20 @@ from app.core.pipeline_configs import SPECS
 from app.decision.engine import DecisionInput, Policy, decide
 from app.detection.anomaly import anomaly_score, deviations
 from app.detection.engine import DetectionEngine, DetectionInput
+from app.detection.ml import AttackClassifier
 from app.events import EventBus
 from app.execution.gateway import ExecutionGateway, NotExecutable
 from app.ingestion.layer1 import Ingested, ingest, topic_device_id
 from app.llm.client import LLMClient, LLMResult
 from app.llm.prompting import PROMPT_VERSION, build_prompt
 from app.models import Alert, Approval, DecisionRow, DetectionResultRow, Device, LLMProposalRow
-from app.schemas.messages import Decision, DetectionResult, LLMProposal, Telemetry
+from app.schemas.messages import (
+    Decision,
+    DetectionResult,
+    LLMProposal,
+    RiskWeights,
+    Telemetry,
+)
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +45,19 @@ def make_policy(settings: Settings) -> Policy:
         detector_high=settings.detector_high_threshold,
         anomaly_high=settings.anomaly_high_threshold,
         renew_window=dt.timedelta(hours=settings.renew_window_hours),
+    )
+
+
+def make_detector(settings: Settings, classifier: AttackClassifier) -> DetectionEngine:
+    return DetectionEngine(
+        RiskWeights(
+            rules=settings.risk_weight_rules,
+            ml=settings.risk_weight_ml,
+            semantic=settings.risk_weight_semantic,
+        ),
+        classifier,
+        settings.anomaly_low_threshold,
+        settings.anomaly_high_threshold,
     )
 
 

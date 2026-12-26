@@ -11,9 +11,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router
+from app.benchmark import BenchmarkLauncher
 from app.core.config import Settings, get_settings
 from app.core.db import make_session_factory
-from app.detection.engine import DetectionEngine
 from app.detection.ml import AttackClassifier
 from app.events import EventBus
 from app.execution.acks import handle_ack
@@ -22,8 +22,7 @@ from app.execution.step_ca import StepCAClient
 from app.ingestion.mqtt import Incoming, MqttLink
 from app.ingestion.registry import seed_registry
 from app.llm.client import LLMClient, MockLLMClient, OllamaClient
-from app.pipeline import Pipeline
-from app.schemas.messages import RiskWeights
+from app.pipeline import Pipeline, make_detector
 
 log = logging.getLogger(__name__)
 
@@ -48,16 +47,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.llm_mock_mode:
         log.warning("LLM_MOCK_MODE is on: proposals do not come from a real model")
     classifier = AttackClassifier(settings.ml_model_path)
-    detector = DetectionEngine(
-        RiskWeights(
-            rules=settings.risk_weight_rules,
-            ml=settings.risk_weight_ml,
-            semantic=settings.risk_weight_semantic,
-        ),
-        classifier,
-        settings.anomaly_low_threshold,
-        settings.anomaly_high_threshold,
-    )
+    detector = make_detector(settings, classifier)
     gateway = ExecutionGateway(settings, sessions, ca, mqtt)
     pipeline = Pipeline(settings, sessions, llm, detector, gateway, events)
 
@@ -81,6 +71,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ]
     log.info("pipeline running as %s", settings.pipeline_config)
     yield
+    await state.benchmark.stop()
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
@@ -94,6 +85,7 @@ def create_app(settings: Settings) -> FastAPI:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     app = FastAPI(title="Frame or Evade?", lifespan=lifespan)
     app.state.settings = settings
+    app.state.benchmark = BenchmarkLauncher(settings.benchmark_dir)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
