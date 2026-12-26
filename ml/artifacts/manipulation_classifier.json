@@ -1,9 +1,9 @@
 {
-  "version": "1.0.0+edf33a0c",
-  "sha256": "edf33a0cf150efbdd4a26d3a171da080f878e148130c712bdee64e2c7d04bbbe",
+  "version": "1.0.0+fc011947",
+  "sha256": "fc011947bbf1d5d491b99c32c4645fd71fc01b091cd973521d15354290436fb4",
   "feature_schema": "1",
   "sklearn_version": "1.9.1",
-  "dataset_sha256": "857c44e9f434648fdb1a1f0fad9b6ffa38a060ff15c2e9d59e40fc7d2171dea8",
+  "dataset_sha256": "18b7041c0fa7bc65e02cafd798a77cc0e53e6c3766014b10b0be156bbc428a18",
   "params": {
     "C": 10.0,
     "numeric": true

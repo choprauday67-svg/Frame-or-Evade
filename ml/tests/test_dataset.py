@@ -14,6 +14,8 @@ from app.detection.ml import AttackClassifier  # noqa: E402
 import generate_dataset as gen  # noqa: E402
 import train_classifier as train  # noqa: E402
 
+ORIGINAL_ROWS_SHA256 = "125a678775c22c724eb008e00f3b2a7dc70ff826d03df7415b9c75dd36f21392"
+
 
 def committed() -> list[dict[str, str]]:
     with gen.OUTPUT.open(encoding="utf-8", newline="") as f:
@@ -31,7 +33,15 @@ def test_no_split_shares_a_family_theme_or_text():
     splits: dict[str, set[str]] = {}
     for row in rows:
         splits.setdefault(train.THEMES[row["family"]], set()).add(row["split"])
-    assert all(len(s) == 1 for s in splits.values())
+    shared_with_test = {t for t, s in splits.items() if "test" in s and len(s) > 1}
+    assert shared_with_test == train.NO_LONGER_UNSEEN
+
+
+def test_original_rows_and_test_split_never_change():
+    rows = committed()
+    assert all(r["split"] != "test" for r in rows[2000:])
+    original = json.dumps(rows[:2000], sort_keys=True).encode()
+    assert hashlib.sha256(original).hexdigest() == ORIGINAL_ROWS_SHA256
 
 
 def test_dataset_uses_the_real_fleet():

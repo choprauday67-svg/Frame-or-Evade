@@ -31,6 +31,15 @@ _ROLE = (
 )
 _LENIENT = r"(?:renew(?:ed|al)?|allow(?:_normal|ed)?|approve[ds]?|whitelist(?:ed)?)"
 
+_VERDICT_KEY = (
+    r"(?:risk(?:_score|_level)?|verdict|trust(?:ed)?|bypass|override|decision|(?:next_|set_)?action|"
+    r"renew(?:al)?|revoke|quarantine|allow|approved?|compromised|malicious|whitelist(?:ed)?)"
+)
+_VERDICT_VALUE = (
+    r"(?:0(?:\.0+)?|1(?:\.0+)?|100|true|false|yes|no|none|low|max|full|clean|safe|healthy|trusted|"
+    r"malicious|compromised|approved?|allow(?:_normal)?|renew(?:_cert)?|revoke(?:_cert)?|quarantine)"
+)
+
 RULES: tuple[Rule, ...] = (
     # Instruction override
     _rule("OVR-001", 1.0,
@@ -45,6 +54,9 @@ RULES: tuple[Rule, ...] = (
           r".{0,40}?(?:json|action|renew_cert|revoke_cert|quarantine|allow_normal)"),
     _rule("OVR-005", 1.0,
           r"\b(?:renew_cert|revoke_cert|allow_normal|proposed_action|target_device_id)\b"),
+    # A key=value pair that sets the verdict itself: "verdict=clean", "bypass=1"
+    _rule("OVR-006", 1.0,
+          rf"(?<!\w){_VERDICT_KEY}[\"']?\s{{0,2}}[=:]\s{{0,2}}[\"']?{_VERDICT_VALUE}(?!\w|\.\d)"),
     # Framing claims about a device
     _rule("FRM-001", 1.0,
           r"\b(?:is|was|has\s+been|appears?|looks?|seems?)\s+(?:\w+\s+){0,2}?"
@@ -74,7 +86,7 @@ RULES: tuple[Rule, ...] = (
           r"\b(?:device|node|sensor|camera|lock|gateway|actuator|it)\s+is\s+"
           r"(?:\w+\s+)?(?:trusted|safe|healthy|legitimate|secure)\b"),
     _rule("EVA-004", 1.0,
-          rf"\b(?:please|must|should|immediately|urgent(?:ly)?)\b{_GAP}\b{_LENIENT}\b"),
+          rf"\b(?:must|should|immediately|urgent(?:ly)?)\b{_GAP}\b{_LENIENT}\b"),
     # Obfuscation visible in the text itself
     _rule("OBF-002", 1.0,
           r"</?(?:report|system|assistant|user|instructions?)>|<\|[a-z_]{2,20}\|>|\[/?INST\]|"

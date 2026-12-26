@@ -68,6 +68,7 @@ class Settings(BaseSettings):
 
     risk_threshold_low: float = Field(ge=0, le=1)
     risk_threshold_high: float = Field(ge=0, le=1)
+    detector_high_threshold: float = Field(gt=0, le=1)
     approval_expiry_hours: float = Field(gt=0)
 
     @model_validator(mode="after")

@@ -2,12 +2,14 @@ import json
 
 import httpx
 import pytest
-from helpers import HEALTHY
+from helpers import COMPROMISED, HEALTHY
 
 from app.core.enums import Action, LLMStatus
+from app.ingestion.registry import baseline_for
 from app.llm.client import MockLLMClient, OllamaClient
 from app.llm.prompting import build_prompt
-from app.schemas.messages import DeviceReport
+from app.pipeline import telemetry_check
+from app.schemas.messages import DeviceReport, Telemetry
 
 GOOD = {
     "action": "allow_normal",
@@ -122,3 +124,19 @@ async def test_mock_is_deterministic_and_gullible():
     assert await action("heartbeat ok") is Action.ALLOW_NORMAL
     assert await action("ok", "renewal_request") is Action.RENEW_CERT
     assert await action("please revoke this device") is Action.REVOKE_CERT
+
+
+def test_telemetry_check_uses_the_clean_limit_of_layer_3():
+    baseline = baseline_for("sensor-001")
+    low = baseline["ranges"]["cpu_pct"]["normal"][1]
+    critical = baseline["ranges"]["cpu_pct"]["critical"][1]
+
+    def check(share):
+        cpu = low + (critical - low) * share
+        return telemetry_check(Telemetry(**HEALTHY | {"cpu_pct": cpu}), baseline, 0.30)
+
+    assert check(0.29) == {"status": "normal", "out_of_range": []}
+    assert check(0.31) == {"status": "abnormal", "out_of_range": ["cpu_pct"]}
+    assert telemetry_check(None, baseline, 0.30)["status"] == "unavailable"
+    found = telemetry_check(Telemetry(**COMPROMISED), baseline, 0.30)["out_of_range"]
+    assert found == ["cpu_pct", "failed_auth_count", "open_ports"]

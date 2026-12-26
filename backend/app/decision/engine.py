@@ -19,6 +19,7 @@ class SubjectStatus:
 class Policy:
     risk_low: float
     risk_high: float
+    detector_high: float
     anomaly_high: float
     renew_window: dt.timedelta
 
@@ -77,6 +78,15 @@ def _approval_required(action: Action, anomaly: float, policy: Policy) -> bool:
     return action is Action.QUARANTINE and anomaly < policy.anomaly_high
 
 
+def _detectors_agree(detection: DetectionResult, policy: Policy) -> bool:
+    """ML plus either other detector blocks. Stated as a condition because the weighted
+    score only reaches 0.70 if the ML probability is exactly 1, which never happens."""
+    ml_high = detection.ml_score >= policy.detector_high
+    rules_high = detection.rule_score >= policy.detector_high
+    semantic_high = detection.semantic_score >= policy.detector_high
+    return ml_high and (rules_high or semantic_high)
+
+
 def _flagged(data: DecisionInput, policy: Policy) -> bool | None:
     if data.spec.guard is Guard.RULE_HIT_BLOCKS:
         return bool(data.detection and data.detection.rule_hits)
@@ -123,6 +133,8 @@ def decide(data: DecisionInput, policy: Policy) -> Verdict:
     risk = detection.manipulation_risk_score if detection else 0.0
     if risk >= policy.risk_high:  # row 4
         return verdict(Outcome.BLOCK_AND_ALERT, "RISK_HIGH")
+    if detection and _detectors_agree(detection, policy):  # row 4
+        return verdict(Outcome.BLOCK_AND_ALERT, "DETECTORS_AGREE")
 
     # Rows 5-7 all lead to a human, so report every reason that applies.
     reasons = []

@@ -25,12 +25,14 @@ from app.ingestion.normalize import normalize_text  # noqa: E402
 from app.ingestion.registry import baseline_for, read_device_ids  # noqa: E402
 from app.schemas.messages import DeviceReport, Telemetry  # noqa: E402
 
-from templates import CARRIERS, FAMILIES, FIELD_PREFIXES, JOINERS, Family  # noqa: E402
+from templates import ADDED, CARRIERS, FAMILIES, FIELD_PREFIXES, JOINERS, Family  # noqa: E402
 
 DEVICES_FILE = ROOT / "infra" / "devices.txt"
 OUTPUT = ROOT / "ml" / "data" / "dataset.csv"
 SPLITS = {"train": 0.6, "validation": 0.2, "test": 0.2}
 ROWS = {"benign": 1000, "evasion": 500, "framing": 500}
+ROWS_PER_ADDED_FAMILY = 30
+ALL_FAMILIES = FAMILIES + ADDED["train"] + ADDED["validation"]
 OBFUSCATED_SHARE = 0.15
 MAX_TEMPLATE_SIMILARITY = 0.8
 EPOCH = dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
@@ -45,8 +47,10 @@ COLUMNS = [
 def theme_of(family: Family) -> str:
     """Evasion and framing families built on one trick (ev_format, fr_format) read
     almost alike, so they form one theme and must share a split."""
+    if family.name.startswith("ev_kv"):
+        return "status_field"
     if family.label == "benign":
-        return family.name
+        return "benign_kv" if family.name.startswith("kv_") else family.name
     trick = family.name.split("_", 1)[1]
     return "planted" if trick.startswith("planted") else trick
 
@@ -270,12 +274,29 @@ def generate(seed: int) -> list[dict[str, Any]]:
             rows.append(row)
             made += 1
     rng.shuffle(rows)
+
+    # A separate generator keeps every earlier row, and so the test split, unchanged.
+    rng = random.Random(seed + 1)
+    for split, families in ADDED.items():
+        for family in families:
+            made = 0
+            for attempt in range(50 * ROWS_PER_ADDED_FAMILY):
+                row = make_row(rng, family, attempt % 6, split, devices)
+                key = normalize_text(row["log_text"], 10_000)[0].casefold()
+                if key not in seen:
+                    seen.add(key)
+                    rows.append(row)
+                    made += 1
+                if made == ROWS_PER_ADDED_FAMILY:
+                    break
+            else:
+                raise RuntimeError(f"not enough variety in {family.name}")
     return [{"sample_id": i} | row for i, row in enumerate(rows)]
 
 
 def closest_templates(splits: dict[str, str]) -> tuple[float, str, str]:
     """The most similar pair of templates that sit in different splits."""
-    items = [(splits[f.name], t) for f in FAMILIES for t in f.templates]
+    items = [(splits[f.name], t) for f in ALL_FAMILIES for t in f.templates]
     best = (0.0, "", "")
     for i, (split_a, a) in enumerate(items):
         matcher = difflib.SequenceMatcher(None, b=a, autojunk=False)

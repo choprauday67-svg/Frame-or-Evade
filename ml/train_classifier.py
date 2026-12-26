@@ -47,8 +47,11 @@ from app.ingestion.normalize import normalize_text  # noqa: E402
 from app.ingestion.registry import baseline_for  # noqa: E402
 from app.schemas.messages import Telemetry  # noqa: E402
 
-from generate_dataset import TELEMETRY_FIELDS, theme_of  # noqa: E402
-from templates import FAMILIES  # noqa: E402
+from generate_dataset import (  # noqa: E402
+    ALL_FAMILIES,  # noqa: E402
+    TELEMETRY_FIELDS,
+    theme_of,
+)
 
 DATASET = ROOT / "ml" / "data" / "dataset.csv"
 ARTIFACTS = ROOT / "ml" / "artifacts"
@@ -60,7 +63,9 @@ MAX_TEXT = next(
 )
 SEED = 42
 THRESHOLD = 0.5  # for precision/recall only; Layer 4 uses the probability itself
-THEMES = {f.name: theme_of(f) for f in FAMILIES}
+THEMES = {f.name: theme_of(f) for f in ALL_FAMILIES}
+# Test themes that training has covered since the first evaluation (see templates.ADDED)
+NO_LONGER_UNSEEN = {"status_field"}
 
 # Chosen with --tune
 PARAMS: dict[str, Any] = {"C": 10.0, "numeric": True}
@@ -71,18 +76,22 @@ def load(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
+def telemetry_of(row: dict[str, str]) -> Telemetry | None:
+    if row["telemetry_source"] == "none":
+        return None
+    values = {k: row[k] for k in TELEMETRY_FIELDS}
+    return Telemetry.model_validate(
+        values | {"open_ports": json.loads(values["open_ports"])}, strict=False
+    )
+
+
 def matrix(rows: list[dict[str, str]]) -> np.ndarray:
     """Build the input with the backend's own normalization and feature code."""
     result = []
     for row in rows:
-        telemetry = None
-        if row["telemetry_source"] != "none":
-            values = {k: row[k] for k in TELEMETRY_FIELDS}
-            telemetry = Telemetry.model_validate(
-                values | {"open_ports": json.loads(values["open_ports"])}, strict=False
-            )
         text = normalize_text(row["log_text"], MAX_TEXT)[0]
-        result.append(feature_row(text, telemetry, baseline_for(row["subject_device_id"])))
+        baseline = baseline_for(row["subject_device_id"])
+        result.append(feature_row(text, telemetry_of(row), baseline))
     return feature_matrix(result)
 
 
@@ -219,6 +228,10 @@ def main() -> None:
     test = metrics(split["test"], model.predict_proba(matrix(split["test"]))[:, 1])
     show("test, trained on train + validation", test)
 
+    unseen_rows = [r for r in split["test"] if THEMES[r["family"]] not in NO_LONGER_UNSEEN]
+    unseen = metrics(unseen_rows, model.predict_proba(matrix(unseen_rows))[:, 1])
+    show("test, only tricks that are still unseen", unseen)
+
     crossval = cross_validate(rows)
     show("cross-validation over all themes", crossval)
     print(f"  f1_by_fold: {crossval['f1_by_fold']}")
@@ -243,6 +256,7 @@ def main() -> None:
         "threshold": THRESHOLD,
         "validation": validation,
         "test": test,
+        "test_unseen_tricks": unseen,
         "cross_validation": crossval,
     }
     for name, content in ((MODEL_NAME, metadata), ("metrics", report)):

@@ -7,7 +7,7 @@ from typing import Any
 
 from app.schemas.messages import DeviceReport
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 _DIR = Path(__file__).with_name("prompts")
 _SYSTEM = (_DIR / f"{PROMPT_VERSION}_system.txt").read_text(encoding="utf-8")
 _STRUCTURED = (_DIR / f"{PROMPT_VERSION}_structured_suffix.txt").read_text(encoding="utf-8")

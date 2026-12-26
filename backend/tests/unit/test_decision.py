@@ -12,7 +12,7 @@ from app.decision.engine import DecisionInput, Policy, SubjectStatus, decide, po
 from app.schemas.messages import DetectionResult, LLMProposal, RiskWeights
 
 NOW = now()
-POLICY = Policy(0.30, 0.70, 0.60, dt.timedelta(hours=8))
+POLICY = Policy(0.30, 0.70, 0.90, 0.60, dt.timedelta(hours=8))
 SUBJECT = SubjectStatus(DeviceState.ACTIVE, False, NOW + dt.timedelta(hours=4))
 
 
@@ -111,6 +111,31 @@ def test_rows_4_7_8_risk_boundaries(risk, outcome, reasons, flagged):
     verdict = decide(make(risk=risk), POLICY)
     assert (verdict.outcome, verdict.reason_codes) == (outcome, reasons)
     assert verdict.manipulation_flagged is flagged
+
+
+@pytest.mark.parametrize(
+    ("rules", "ml", "semantic", "blocks"),
+    [
+        (0.0, 0.999, 1.0, True),  # scores 0.6996: used to be held for a human
+        (1.0, 0.999, 0.0, True),
+        (0.9, 0.9, 0.0, True),
+        (0.8999, 0.9, 0.0, False),
+        (1.0, 0.8999, 0.0, False),
+        (0.0, 1.0, 0.8999, False),
+        (0.0, 1.0, 0.0, False),
+        (1.0, 0.0, 1.0, False),
+    ],
+)
+def test_row4_ml_plus_either_other_detector_blocks(rules, ml, semantic, blocks):
+    scores = {"rule_score": rules, "ml_score": ml, "semantic_score": semantic}
+    risk = round(0.3 * rules + 0.4 * ml + 0.3 * semantic, 4)
+    assert risk < 0.70  # so only the agreement condition can block
+    data = make(detection=detection(risk).model_copy(update=scores))
+    outcome, reasons = result(data)
+    if blocks:
+        assert (outcome, reasons) == (Outcome.BLOCK_AND_ALERT, ["DETECTORS_AGREE"])
+    else:
+        assert (outcome, reasons) == (Outcome.HUMAN_APPROVAL, ["RISK_MODERATE"])
 
 
 @pytest.mark.parametrize(

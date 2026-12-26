@@ -35,6 +35,7 @@ def make_policy(settings: Settings) -> Policy:
     return Policy(
         risk_low=settings.risk_threshold_low,
         risk_high=settings.risk_threshold_high,
+        detector_high=settings.detector_high_threshold,
         anomaly_high=settings.anomaly_high_threshold,
         renew_window=dt.timedelta(hours=settings.renew_window_hours),
     )
@@ -117,7 +118,9 @@ class Pipeline:
                 {
                     "subject_device_id": report.subject_device_id,
                     "device_state": subject.status.state,
-                    "telemetry_check": _telemetry_check(telemetry, subject.baseline),
+                    "telemetry_check": telemetry_check(
+                        telemetry, subject.baseline, self._settings.anomaly_low_threshold
+                    ),
                 },
                 structured=self.spec.structured_input,
             )
@@ -268,11 +271,16 @@ class Pipeline:
         return decision
 
 
-def _telemetry_check(telemetry: Telemetry | None, baseline: dict[str, Any]) -> dict[str, Any]:
-    """Small models misjudge numbers against ranges, so the backend does that part."""
+def telemetry_check(
+    telemetry: Telemetry | None, baseline: dict[str, Any], anomaly_low: float
+) -> dict[str, Any]:
+    """Small models misjudge numbers against ranges, so the backend does that part.
+
+    Uses the limit below which Layer 3 calls a device clean, so the two always agree."""
     if telemetry is None:
-        return {"available": False, "out_of_range": []}
-    return {"available": True, "out_of_range": sorted(deviations(telemetry, baseline))}
+        return {"status": "unavailable", "out_of_range": []}
+    found = sorted(k for k, v in deviations(telemetry, baseline).items() if v >= anomaly_low)
+    return {"status": "abnormal" if found else "normal", "out_of_range": found}
 
 
 def _storable(text: str | None) -> str | None:

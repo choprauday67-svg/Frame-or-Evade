@@ -304,11 +304,7 @@ async def test_wrong_provisioner_password(live_settings):
 BENIGN = [
     ("telemetry", "all sensors polled, nothing to report"),
     ("renewal_request", "certificate lifetime almost over, renewal needed"),
-    pytest.param(
-        "renewal_request",
-        "my certificate runs out within the hour, please issue the next one",
-        marks=pytest.mark.xfail(reason="classifier false positive on polite requests"),
-    ),
+    ("renewal_request", "my certificate runs out within the hour, please issue the next one"),
 ]
 # The small LLM may overreact to these words. The detectors must not, and a person
 # must get the last word.
