@@ -417,7 +417,7 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build backend
 .venv/Scripts/python infra/scripts/test_mtls.py
 ```
 
-- ML, from the root; restart `backend` afterwards. Both scripts are deterministic:
+- ML, from the root; restart `backend` afterwards. The dataset is byte-reproducible. Retraining gives identical predictions, but the model file's hash can differ, so commit the three artifact files together:
   `python ml/generate_dataset.py`, `python ml/train_classifier.py [--tune]`, `python -m pytest ml/tests`
 - `--tune` uses the validation split only. Never change templates, features or settings in response to test results. If you do change them, the old test figures no longer count as held out.
 - The dataset is split by theme: an evasion and a framing family built on the same trick share a split. Benchmark scenarios must not reuse wording from `ml/templates.py`.
