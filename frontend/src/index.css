@@ -1,0 +1,75 @@
+@import "tailwindcss";
+@import "@fontsource-variable/atkinson-hyperlegible-next";
+@import "@fontsource-variable/atkinson-hyperlegible-mono";
+
+/* Atkinson Hyperlegible: made to be read from a distance, across an exhibition table.
+   Colour means one thing: green, amber and red say what happened. Blue and orange name
+   the two attacks. Everything else is ink on paper. */
+@theme {
+  --font-sans: "Atkinson Hyperlegible Next Variable", system-ui, sans-serif;
+  --font-mono: "Atkinson Hyperlegible Mono Variable", ui-monospace, monospace;
+  --color-ink: #14213a;
+  --color-soft: #52607a;
+  --color-line: #cfd8e4;
+  --color-paper: #e9eef5;
+  --color-sheet: #ffffff;
+  --color-good: #0a6e36;
+  --color-good-wash: #dff3e6;
+  --color-wait: #8a5200;
+  --color-wait-wash: #ffefd0;
+  --color-bad: #b4231a;
+  --color-bad-wash: #fde4e1;
+  --color-evasion: #257de0;
+  --color-framing: #f47230;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  body {
+    @apply bg-paper font-sans text-ink;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+  }
+  button,
+  select,
+  input {
+    font: inherit;
+  }
+  button:not(:disabled),
+  select {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-evasion);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center rounded-md border border-ink/30 bg-sheet px-3 py-1 font-medium whitespace-nowrap hover:border-ink disabled:cursor-default disabled:opacity-45 disabled:hover:border-ink/30;
+  }
+  .btn-main {
+    @apply border-ink bg-ink text-white hover:bg-ink/85;
+  }
+  .heading {
+    @apply text-lg font-bold;
+  }
+}
+
+/* The trace of a launched message is walked through layer by layer. */
+@keyframes arrive {
+  from {
+    opacity: 0;
+  }
+}
+.launched .arrive {
+  animation: arrive 0.35s both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .launched .arrive {
+    animation: none;
+  }
+}

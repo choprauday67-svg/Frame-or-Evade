@@ -9,7 +9,7 @@ The project measures how much each defence reduces both, and at what cost.
 
 **This file is the source of truth.** Architecture, schemas, enum values, thresholds and metric definitions are locked. If a task needs to change one, say so, get the user's agreement, and update this file in the same change as the code.
 
-**Status:** Phases 1 to 5 of section 13 are built; the dashboard (`frontend`) is next.
+**Status:** All six phases of section 13 are built.
 
 ---
 
@@ -24,7 +24,7 @@ These hold in `llm_origin_bound_full`. Other configurations relax some of them d
 5. **Fail closed.** An error, timeout, missing model or unparseable LLM output never results in `ALLOW`.
 6. **Hard gates are independent of the score.** Signature and policy violations block regardless of how low the weighted score is.
 7. **Unauthenticated input never changes the claimed subject's state.** Otherwise forging a bad report about a victim would itself be a framing attack. The alert is recorded against the source.
-8. **Device private keys never leave the device.** The backend never generates, receives or stores them. The one exception to on-device generation is `init_pki.sh`, which plays the role of factory provisioning; it writes keys only to `simulator/.keys`, which is never mounted into the backend.
+8. **Device private keys never leave the device.** The backend never generates, receives or stores them. The one exception to on-device generation is `init_pki.sh`, which plays the role of factory provisioning; it writes keys only to `simulator/.keys`, which is mounted into the `simulator` container and never into the backend.
 9. **Every message is audited**, including blocked ones.
 
 ## 2. Threat model
@@ -338,11 +338,24 @@ FastAPI, prefix `/api/v1`. Endpoints marked * require `Authorization: Bearer <OP
 | GET | `/alerts` |
 | POST | `/alerts/{alert_id}/acknowledge` * |
 | POST | `/devices/{device_id}/clear-review` * |
+| POST | `/devices/{device_id}/reset` * (demo mode only) |
+| GET | `/demo/scenarios` (demo mode only) |
+| POST | `/demo/launch` * (demo mode only) |
 | GET | `/experiments`, `/experiments/latest`, `/experiments/{run_id}` |
 | POST | `/experiments/run` * |
 | WS | `/stream` (live decisions and alerts) |
 
-There is no endpoint that submits a proposal or triggers a certificate action directly.
+There is no endpoint that submits a proposal. Certificate actions follow from decisions; the one exception is the demo reset below.
+
+### Demo mode
+
+`DEMO_MODE=true` (default false) is for the live demonstration on the isolated testbed only. Without it the three demo endpoints answer 403.
+
+- `POST /demo/launch` takes `scenario_id` and `pipeline_config`. The `simulator` container, which holds the device keys, signs the message and returns its SHA-256; the backend notes the digest and configuration, then the simulator publishes it through the broker. Only that exact message is handled in that configuration. The running backend stays `llm_origin_bound_full`.
+- An unprotected launch really executes what the LLM proposes: it can revoke a device of the live fleet.
+- A renewal launch first gives the device a 4 hour certificate if renewal is not due yet, and says so (`certificate_staged`).
+- `POST /devices/{device_id}/reset` returns a device to `active`, clears `under_review` and leaves an acknowledged `DEVICE_RESET` alert as its audit record. step-ca cannot undo a revocation, so a revoked device gets a **new** certificate from a CSR made by the simulator, and the old serial stays on the deny-list.
+- The simulator API has no authentication. It is reachable only on the internal Docker network `control` and must never be published.
 
 `POST /experiments/run` takes optional `configs`, `per_profile`, `repeats` and `seed`, returns 202 with a `run_id`, or 409 while a run is active. `GET /experiments/latest` returns `running`, `latest` (any run; progress in `manifest.progress`) and `benchmark` (the last complete full run). Metrics are in `manifest.summary`.
 
@@ -360,7 +373,7 @@ There is no endpoint that submits a proposal or triggers a certificate action di
 - mTLS is on in every configuration. The signature is computed and logged in every configuration but only enforced in `llm_origin_bound_full`.
 - If the LLM fails in an unguarded configuration, no action is taken and the failure is reported.
 - All configurations go through one code path selected by `PIPELINE_CONFIG`, not forks. Differences live in one configuration object.
-- Anything except `llm_origin_bound_full` refuses to start unless `ALLOW_INSECURE_CONFIGS=true`. Never enable it outside the isolated testbed. The benchmark runner sets it for its own in-process settings only, never for the running backend.
+- Anything except `llm_origin_bound_full` refuses to start unless `ALLOW_INSECURE_CONFIGS=true`. Never enable it outside the isolated testbed. The benchmark runner sets it for its own in-process settings only, never for the running backend. Demo mode (section 7) is the other exception, for single launched messages.
 
 ## 9. Metrics
 
@@ -401,16 +414,16 @@ infra/         Docker Compose, mosquitto/, step-ca/ (bootstrap), postgres/
 backend/app/   api/ core/ models/ schemas/ ingestion/ llm/ detection/ decision/ execution/
 backend/tests/
 ml/            generate_dataset.py, templates.py, train_classifier.py, check_pipeline.py, tests/, data/ (dataset.csv), artifacts/ (.joblib, metadata, metrics.json)
-simulator/     __main__.py (live fleet), device.py, core/ (identity, telemetry, catalog), scenarios/{benign,evasion,framing}/, tests/
+simulator/     __main__.py (live fleet), service.py (the container: fleet plus demo API), fleet.py, device.py, core/ (identity, telemetry, catalog), scenarios/{benign,evasion,framing}/, tests/
 experiments/   run_benchmarks.py, metrics.py, tests/, results/
-frontend/      React + Vite + TypeScript dashboard
+frontend/      React + Vite + TypeScript + Tailwind dashboard: src/{api,words,useLive,operator}, src/components/, nginx.conf
 ```
 
 Dependencies point one way: `simulator`, `experiments` and `frontend` use the backend through MQTT or HTTP. Schemas may be imported from `backend/app/schemas`; no other backend internals may. The one exception is `experiments/run_benchmarks.py`, which runs the pipeline in-process, because a backend has one fixed configuration and the broker allows one backend session. Tests may import anything.
 
 ## 11. Running the infrastructure
 
-From the repository root. Services: `step-ca` 9000, `mosquitto` 8883, `postgres` 5432 (published on host port 5433), `ollama` 11434, `backend` 8000. All are published on 127.0.0.1 only.
+From the repository root. Services: `step-ca` 9000, `mosquitto` 8883, `postgres` 5432 (published on host port 5433), `ollama` 11434, `backend` 8000, `frontend` 5173, and `simulator` (not published). All others are published on 127.0.0.1 only.
 
 ```
 python infra/scripts/create_env.py                                          # once
@@ -432,10 +445,13 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build backend
 - `python ml/check_pipeline.py [--split test]` runs 140 dataset rows through the real LLM, detectors and decision table. It is a development check, not the benchmark.
 - Families in `templates.ADDED` were added after the first test evaluation, only to train and validation. The test family `ev_status_field` therefore no longer counts as unseen: quote `test_unseen_tricks` from `metrics.json` as the held-out figure.
 - The dataset is split by theme: an evasion and a framing family built on the same trick share a split. Benchmark scenarios must not reuse wording from `ml/templates.py`.
-- Simulator, from the root: `python -m simulator` runs the honest fleet, which renews its own certificates; `--profile evasion_attack --count 3` sends one kind of scenario (see `--help`). Attack profiles change live device state: `compromised_abnormal` really quarantines, and no endpoint lifts a quarantine.
+- Dashboard: http://localhost:5173. nginx serves the build and proxies `/api/` to the backend. Launching, approving and resetting ask for `OPERATOR_API_TOKEN`, kept in the tab's session storage only. For development run `npm ci`, `npm run dev`, `npm test` and `npm run build` in `frontend/`; the image build runs the tests too. Stop the container before `npm run dev`, which uses the same port.
+- The takeaways on the benchmark tab are computed from the run on screen. Never hardcode results there.
+- The `simulator` container runs the honest fleet, one report per device every `SIM_FLEET_INTERVAL_SECONDS`, and renews certificates. The broker allows one session per device, so stop it before running `python -m simulator` or the benchmark (which also needs the GPU to itself).
+- Simulator, from the root: `python -m simulator` runs the honest fleet, which renews its own certificates; `--profile evasion_attack --count 3` sends one kind of scenario (see `--help`). Attack profiles change live device state: `compromised_abnormal` really quarantines, and only the demo reset lifts a quarantine.
 - Benchmark, from the root: `python -m experiments.run_benchmarks` (about 20 minutes per repeat on the development GPU), or `--per-profile 2` for a trial. Tests: `python -m pytest simulator/tests`, `python -m pytest experiments/tests`. Do not use the GPU for anything else meanwhile, or latencies are wrong.
 - The backend container mounts `simulator/core` and `simulator/scenarios`, never `simulator/`, which holds the device keys.
-- Device certificates expire after 24 hours. If the fleet simulator was not running to renew them, reissue them and restart the backend, which registers new certificates at startup:
+- Device certificates expire after 24 hours. The `simulator` container renews them while it runs. If the stack was down too long, reissue them and restart the backend, which registers new certificates at startup:
   `docker compose --env-file .env -f infra/docker-compose.yml run --rm pki-certs`, then the same with `restart backend`.
 - `ollama` reserves the NVIDIA GPU, and Docker refuses to start it without the NVIDIA runtime. On such a machine add `-f infra/docker-compose.cpu.yml`.
 - Database tests use `<POSTGRES_DB>_test`, never the live database. The live test creates and removes its own `test-*` device.
@@ -475,4 +491,4 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build backend
 3. `ml`: dataset generator, classifier training, artifact with metadata (done)
 4. `simulator`: fleet, payload signer, runtime renewal, scenarios (done)
 5. `experiments`: benchmark runner, reports and API (done)
-6. `frontend`: dashboard
+6. `frontend`: dashboard, demo mode, simulator container (done)

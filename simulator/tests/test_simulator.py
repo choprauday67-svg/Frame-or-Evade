@@ -146,7 +146,9 @@ def test_device_accepts_only_genuine_commands(identities):
 
 def test_private_keys_are_never_mounted_into_the_backend():
     compose = (ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
-    mounts = re.findall(r"^\s*- (\.\S*?):", compose[compose.index("\n  backend:") :], re.MULTILINE)
+    service = re.split(r"\n  (?=[a-z])", compose[compose.index("\n  backend:") + 1 :])[0]
+    mounts = re.findall(r"^\s*- (\.\S*?):", service, re.MULTILINE)
+    assert len(mounts) > 5
     keys = (ROOT / "simulator" / ".keys").resolve()
     for mount in mounts:
         path = (ROOT / "infra" / mount).resolve()

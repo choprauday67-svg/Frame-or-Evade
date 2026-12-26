@@ -21,6 +21,9 @@ class Settings(BaseSettings):
 
     pipeline_config: PipelineConfig = PipelineConfig.LLM_ORIGIN_BOUND_FULL
     allow_insecure_configs: bool = False
+    # Lets operators launch scenarios, also under weaker configurations, and reset devices
+    demo_mode: bool = False
+    simulator_url: str = "http://simulator:8100"
     # Holds experiments/ and simulator/ for POST /experiments/run
     benchmark_dir: Path = Path("/bench")
 

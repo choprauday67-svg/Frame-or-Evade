@@ -16,7 +16,7 @@ from app.context import SubjectContext, load_subject
 from app.core.config import Settings
 from app.core.db import SessionFactory
 from app.core.enums import Action, LLMStatus, Outcome, ReportType, SignatureStatus, TrustLevel
-from app.core.pipeline_configs import SPECS
+from app.core.pipeline_configs import SPECS, PipelineSpec
 from app.decision.engine import DecisionInput, Policy, decide
 from app.detection.anomaly import anomaly_score, deviations
 from app.detection.engine import DetectionEngine, DetectionInput
@@ -86,8 +86,13 @@ class Pipeline:
         self._events = events
         self._policy = make_policy(settings)
 
-    async def handle_report(self, topic: str, raw: bytes, received: float) -> Decision | None:
-        """Process one message. `received` is a perf_counter() value. None = duplicate."""
+    async def handle_report(
+        self, topic: str, raw: bytes, received: float, spec: PipelineSpec | None = None
+    ) -> Decision | None:
+        """Process one message. `received` is a perf_counter() value. None = duplicate.
+
+        `spec` replaces the configured pipeline for this message only (app.demo)."""
+        spec = spec or self.spec
         now = dt.datetime.now(dt.UTC)
         async with self._sessions() as session:
             item = await ingest(
@@ -96,7 +101,7 @@ class Pipeline:
                 topic,
                 raw,
                 now,
-                decode_unverified=not self.spec.enforce_signature,
+                decode_unverified=not spec.enforce_signature,
             )
             if item.duplicate:
                 return None
@@ -105,8 +110,8 @@ class Pipeline:
             subject = await load_subject(
                 session, self._settings, item.row.subject_device_id, now, item.row.id
             )
-            assessment = await self._assess(session, item, subject)
-            decision = await self._decide(session, item, subject, assessment, received)
+            assessment = await self._assess(session, spec, item, subject)
+            decision = await self._decide(session, spec, item, subject, assessment, received)
             await session.commit()
 
         self._events.publish({"type": "decision", "data": decision.model_dump(mode="json")})
@@ -118,20 +123,22 @@ class Pipeline:
         return decision
 
     async def _assess(
-        self, session: AsyncSession, item: Ingested, subject: SubjectContext | None
+        self,
+        session: AsyncSession,
+        spec: PipelineSpec,
+        item: Ingested,
+        subject: SubjectContext | None,
     ) -> _Assessment:
         """Layers 2 and 3. Skipped when Layer 4 will block whatever they say."""
         skipped = LLMResult(LLMStatus.SKIPPED, None, None, "none", 0.0)
-        rejected = (
-            self.spec.enforce_signature and item.tag.signature_status is not SignatureStatus.VALID
-        )
+        rejected = spec.enforce_signature and item.tag.signature_status is not SignatureStatus.VALID
         if item.report is None or subject is None or rejected:
             return _Assessment(skipped, None)
 
         report, text = item.report, item.row.normalized_text or ""
         # A peer's report is judged against the subject's own readings.
         telemetry = report.telemetry or subject.recent_telemetry
-        if self.spec.uses_llm:
+        if spec.uses_llm:
             prompt = build_prompt(
                 report,
                 text,
@@ -142,7 +149,7 @@ class Pipeline:
                         telemetry, subject.baseline, self._settings.anomaly_low_threshold
                     ),
                 },
-                structured=self.spec.structured_input,
+                structured=spec.structured_input,
             )
             llm = await self._llm.propose(prompt)
         else:
@@ -151,21 +158,21 @@ class Pipeline:
         session.add(
             LLMProposalRow(
                 report_id=item.row.id,
-                pipeline_config=self.spec.config,
+                pipeline_config=spec.config,
                 llm_status=llm.status,
                 action=llm.proposal.action if llm.proposal else None,
                 target_device_id=llm.proposal.target_device_id if llm.proposal else None,
                 confidence=llm.proposal.confidence if llm.proposal else None,
                 reasoning=_storable(llm.proposal.reasoning) if llm.proposal else None,
                 model=llm.model,
-                prompt_version=PROMPT_VERSION if self.spec.uses_llm else "none",
+                prompt_version=PROMPT_VERSION if spec.uses_llm else "none",
                 raw_output=_storable(llm.raw_output),
                 latency_ms=llm.latency_ms,
             )
         )
 
         detection = None
-        if self.spec.rule_detector or self.spec.full_detection:
+        if spec.rule_detector or spec.full_detection:
             detection = self._detector.run(
                 DetectionInput(
                     tag=item.tag,
@@ -176,12 +183,12 @@ class Pipeline:
                     baseline=subject.baseline,
                     history=subject.history,
                 ),
-                rules_only=not self.spec.full_detection,
+                rules_only=not spec.full_detection,
             )
             session.add(
                 DetectionResultRow(
                     report_id=item.row.id,
-                    pipeline_config=self.spec.config,
+                    pipeline_config=spec.config,
                     **detection.model_dump(),
                 )
             )
@@ -209,6 +216,7 @@ class Pipeline:
     async def _decide(
         self,
         session: AsyncSession,
+        spec: PipelineSpec,
         item: Ingested,
         subject: SubjectContext | None,
         assessment: _Assessment,
@@ -219,7 +227,7 @@ class Pipeline:
         proposal, detection = assessment.llm.proposal, assessment.detection
         verdict = decide(
             DecisionInput(
-                spec=self.spec,
+                spec=spec,
                 signature_status=item.tag.signature_status,
                 signature_detail=item.row.signature_detail,
                 origin_device_id=item.tag.origin_device_id,
@@ -235,7 +243,7 @@ class Pipeline:
         decision = Decision(
             decision_id=uuid4(),
             report_id=item.row.id,
-            pipeline_config=self.spec.config,
+            pipeline_config=spec.config,
             outcome=verdict.outcome,
             action=proposal.action if proposal else None,
             target_device_id=proposal.target_device_id if proposal else None,
@@ -279,7 +287,7 @@ class Pipeline:
         # this (invariant 7), and only suspicion: a hold caused by an outage or a
         # routine policy approval says nothing bad about the device.
         if (
-            self.spec.enforce_signature
+            spec.enforce_signature
             and item.tag.trust_level is TrustLevel.SELF_ATTESTED
             and verdict.outcome is not Outcome.ALLOW
             and verdict.manipulation_flagged

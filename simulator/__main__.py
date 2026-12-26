@@ -12,7 +12,6 @@ compromised_abnormal really quarantines it.
 import argparse
 import asyncio
 import datetime as dt
-import json
 import logging
 import random
 import sys
@@ -21,61 +20,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from simulator.core.catalog import PROFILES, Scenario, build, message  # noqa: E402
+from simulator.core.catalog import PROFILES, build  # noqa: E402
 from simulator.core.env import read_env  # noqa: E402
-from simulator.core.telemetry import healthy  # noqa: E402
 from simulator.device import FleetDevice  # noqa: E402
+from simulator.fleet import Honest, device_ids, send, status  # noqa: E402
 
 log = logging.getLogger("simulator")
-
-
-def device_ids() -> list[str]:
-    path = ROOT / read_env(ROOT).get("SIM_DEVICE_LIST", "infra/devices.txt")
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return [s for line in lines if (s := line.strip()) and not s.startswith("#")]
-
-
-def status(device_id: str, renewal_due: bool) -> Scenario:
-    return Scenario(
-        id="live",
-        profile="live",
-        scenario_class="benign",
-        attacker_type=None,
-        trick=None,
-        device_compromised=False,
-        expected_action=None,
-        sender=device_id,
-        subject=device_id,
-        report_type="renewal_request" if renewal_due else "telemetry",
-        log_text="certificate renewal due" if renewal_due else "periodic status report",
-        telemetry=healthy(random.Random(), device_id),  # noqa: S311
-    )
-
-
-async def send(devices: dict[str, FleetDevice], scenario: Scenario) -> None:
-    topic, payload, report_id = message(scenario, {d: v.identity for d, v in devices.items()})
-    # A device can only publish on its own topics, so its own connection carries it.
-    sender = devices[topic.split("/")[-2]]
-    await sender.publish(topic, payload)
-    print(json.dumps({"report_id": str(report_id), "from": sender.id, "about": scenario.subject,
-                      "profile": scenario.profile, "type": scenario.report_type,
-                      "log_text": scenario.log_text}), flush=True)  # fmt: skip
-
-
-async def honest(devices: dict[str, FleetDevice], interval: float, window: dt.timedelta) -> None:
-    """Every device reports each interval and asks for renewal when it is due."""
-    asked: dict[str, str] = {}
-    while True:
-        for device in devices.values():
-            if device.state == "revoked" or not device.connected.is_set():
-                continue
-            left = device.identity.certificate.not_valid_after_utc - dt.datetime.now(dt.UTC)
-            due = left < window and device.state == "active"
-            due = due and asked.get(device.id) != device.identity.serial
-            if due:
-                asked[device.id] = device.identity.serial
-            await send(devices, status(device.id, due))
-        await asyncio.sleep(interval)
 
 
 async def scenarios(
@@ -116,7 +66,7 @@ async def main() -> None:
         if args.profile == "honest":
             window = dt.timedelta(hours=float(env.get("RENEW_WINDOW_HOURS", "8")))
             async with asyncio.timeout(args.duration):
-                await honest(devices, args.interval, window)
+                await Honest(devices, args.interval, window).run()
         else:
             await scenarios(devices, args.profile, args.count, args.interval, args.seed)
             await asyncio.sleep(args.interval)  # leave time for late commands

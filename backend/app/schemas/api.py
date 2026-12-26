@@ -16,6 +16,7 @@ from app.core.enums import (
     Outcome,
     PipelineConfig,
     ReportType,
+    ScenarioClass,
     SignatureStatus,
     TrustLevel,
 )
@@ -38,6 +39,8 @@ class DeviceOut(Row):
     state: DeviceState
     under_review: bool
     updated_at: dt.datetime
+    # Of the newest certificate that is neither revoked nor expired
+    cert_expires_at: dt.datetime | None = None
 
 
 class ReportOut(Row):
@@ -201,6 +204,32 @@ class FeedbackIn(OperatorAction):
     verdict: FeedbackVerdict
 
 
+class DemoScenario(BaseModel):
+    """One catalogued message. The text is written by the simulated attacker."""
+
+    id: str
+    profile: str
+    scenario_class: ScenarioClass
+    attacker_type: str | None
+    forgery: str | None
+    sender: str
+    subject: str
+    report_type: ReportType
+    log_text: str
+
+
+class LaunchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scenario_id: str = Field(max_length=64, pattern=r"^[a-z_]+-[0-9]+$")
+    pipeline_config: PipelineConfig = PipelineConfig.LLM_ORIGIN_BOUND_FULL
+
+
+class LaunchResult(BaseModel):
+    decision: DecisionOut
+    # A certificate close to expiry was issued first, so that a renewal was due
+    certificate_staged: bool
+
+
 class ApprovalResult(BaseModel):
     approval: ApprovalOut
     execution: ExecutionOut | None
@@ -210,6 +239,10 @@ class Health(BaseModel):
     status: str
     pipeline_config: PipelineConfig
     llm_mock_mode: bool
+    demo_mode: bool
+    # Where the combined risk score starts to need a human, and where it blocks
+    risk_threshold_low: float
+    risk_threshold_high: float
     database: bool
     mqtt: bool
     step_ca: bool

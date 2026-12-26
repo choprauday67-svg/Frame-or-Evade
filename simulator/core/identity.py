@@ -132,8 +132,8 @@ class Identity:
         return json.dumps(self.envelope(body, topic_for(self.device_id, "acks"))).encode()
 
 
-async def enrol(device_id: str, token: str, ca_url: str, root_ca: Path, **options: str) -> Identity:
-    """Create a key on the device and exchange a single-use token for a certificate."""
+def make_csr(device_id: str) -> tuple[ec.EllipticCurvePrivateKey, str]:
+    """Create a key on the device and a request naming it. Only the request ever leaves."""
     key = ec.generate_private_key(ec.SECP256R1())
     csr = (
         x509.CertificateSigningRequestBuilder()
@@ -141,12 +141,17 @@ async def enrol(device_id: str, token: str, ca_url: str, root_ca: Path, **option
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(device_id)]), critical=False)
         .sign(key, hashes.SHA256())
     )
-    pem = csr.public_bytes(serialization.Encoding.PEM).decode()
+    return key, csr.public_bytes(serialization.Encoding.PEM).decode()
+
+
+async def enrol(device_id: str, token: str, ca_url: str, root_ca: Path, **options: str) -> Identity:
+    """Create a key on the device and exchange a single-use token for a certificate."""
+    key, csr = make_csr(device_id)
     context = ssl.create_default_context(cafile=str(root_ca))
     try:
         async with httpx.AsyncClient(verify=context, timeout=15) as http:
             response = await http.post(
-                f"{ca_url.rstrip('/')}/1.0/sign", json={"csr": pem, "ott": token} | options
+                f"{ca_url.rstrip('/')}/1.0/sign", json={"csr": csr, "ott": token} | options
             )
             response.raise_for_status()
             chain = response.json()["certChain"]

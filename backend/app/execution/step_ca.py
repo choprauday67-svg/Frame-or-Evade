@@ -97,6 +97,13 @@ class StepCAClient:
         """Single-use authorization for one certificate naming exactly this device."""
         return await self._token("sign", device_id, sans=[device_id])
 
+    async def sign_csr(self, device_id: str, csr: str, lifetime: str | None = None) -> str:
+        """Exchange a device's CSR for a certificate bundle, without handing out a token."""
+        body = {"csr": csr, "ott": await self.mint_device_token(device_id)}
+        if lifetime:
+            body["notAfter"] = lifetime
+        return "".join((await self._request("POST", "/1.0/sign", json=body))["certChain"])
+
     async def revoke(self, serial: str, reason: str) -> None:
         token = await self._token("revoke", serial)
         await self._request(

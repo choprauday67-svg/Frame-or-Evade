@@ -168,6 +168,7 @@ services:
       - OPERATOR_API_TOKEN
       - PIPELINE_CONFIG
       - ALLOW_INSECURE_CONFIGS
+      - DEMO_MODE
       - POSTGRES_HOST
       - POSTGRES_PORT
       - POSTGRES_DB
@@ -222,13 +223,65 @@ services:
       - ../experiments/results:/bench/experiments/results
       - ../simulator/core:/bench/simulator/core:ro
       - ../simulator/scenarios:/bench/simulator/scenarios:ro
-    networks: [edge, internal]
+    networks: [edge, internal, control, web]
+
+  # The six devices, connected over mTLS. The only container with device private keys.
+  # Stop it before running `python -m simulator` on the host: the broker allows each
+  # device one session.
+  simulator:
+    build: ../backend
+    image: frame-or-evade/backend:dev
+    restart: unless-stopped
+    command: ["python", "-m", "simulator.service"]
+    # Root only to replace the key files on the mounted directory after a renewal.
+    user: "0:0"
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      - SIM_SERVICE_HOST=0.0.0.0
+      - SIM_BROKER_HOST=mosquitto
+      - SIM_CA_URL=https://step-ca:9000
+      - SIM_DEVICE_LIST
+      - SIM_KEY_DIR
+      - SIM_FLEET_INTERVAL_SECONDS
+      - RENEW_WINDOW_HOURS
+      - EXPERIMENT_SEED
+    volumes:
+      - ../simulator:/srv/simulator:ro
+      - ../simulator/.keys:/srv/simulator/.keys
+      - ./devices.txt:/srv/infra/devices.txt:ro
+    networks: [edge, control]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8100/devices', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+
+  # The dashboard: static files, and a proxy to the backend's API.
+  frontend:
+    build: ../frontend
+    image: frame-or-evade/frontend:dev
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5173:8080"
+    networks: [web]
 
 networks:
   # Reachable by devices
   edge:
   # Database and LLM: devices have no route here
   internal:
+  # Backend to simulator only. Unauthenticated, so nothing else may join.
+  control:
+    internal: true
+  # Dashboard to backend
+  web:
 
 volumes:
   step-ca-data:

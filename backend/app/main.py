@@ -13,13 +13,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router
 from app.benchmark import BenchmarkLauncher
 from app.core.config import Settings, get_settings
-from app.core.db import make_session_factory
+from app.core.db import SessionFactory, make_session_factory
+from app.demo import DemoController
 from app.detection.ml import AttackClassifier
 from app.events import EventBus
 from app.execution.acks import handle_ack
 from app.execution.gateway import ExecutionGateway
 from app.execution.step_ca import StepCAClient
-from app.ingestion.mqtt import Incoming, MqttLink
+from app.ingestion.mqtt import Handler, Incoming, MqttLink
 from app.ingestion.registry import seed_registry
 from app.llm.client import LLMClient, MockLLMClient, OllamaClient
 from app.pipeline import Pipeline, make_detector
@@ -33,6 +34,28 @@ async def _warm_up(llm: LLMClient) -> None:
         log.info("LLM %s is loaded", llm.model)
     except httpx.HTTPError as exc:
         log.warning("LLM warm-up failed: %s", type(exc).__name__)
+
+
+def make_handler(
+    settings: Settings, sessions: SessionFactory, pipeline: Pipeline, demo: DemoController | None
+) -> Handler:
+    async def handle(message: Incoming) -> None:
+        if message.topic.endswith("/acks"):
+            now = dt.datetime.now(dt.UTC)
+            async with sessions() as session:
+                await handle_ack(session, settings, message.topic, message.payload, now)
+            return
+        launch = demo.claim(message.payload) if demo else None
+        spec, decision = launch.spec if launch else None, None
+        try:
+            decision = await pipeline.handle_report(
+                message.topic, message.payload, message.received, spec
+            )
+        finally:
+            if launch and not launch.decision.done():
+                launch.decision.set_result(decision)
+
+    return handle
 
 
 @asynccontextmanager
@@ -50,24 +73,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     detector = make_detector(settings, classifier)
     gateway = ExecutionGateway(settings, sessions, ca, mqtt)
     pipeline = Pipeline(settings, sessions, llm, detector, gateway, events)
-
-    async def handle(message: Incoming) -> None:
-        if message.topic.endswith("/acks"):
-            async with sessions() as session:
-                await handle_ack(
-                    session, settings, message.topic, message.payload, dt.datetime.now(dt.UTC)
-                )
-        else:
-            await pipeline.handle_report(message.topic, message.payload, message.received)
+    demo = DemoController(settings, sessions, ca) if settings.demo_mode else None
+    if demo:
+        log.warning("DEMO_MODE is on: operators can launch attacks and reset devices")
 
     state = app.state
     state.sessions, state.mqtt, state.ca, state.events = sessions, mqtt, ca, events
     state.llm, state.classifier, state.gateway = llm, classifier, gateway
+    state.demo = demo
 
     tasks = [
         asyncio.create_task(_warm_up(llm)),
         asyncio.create_task(mqtt.receive_forever()),
-        asyncio.create_task(mqtt.handle_forever(handle)),
+        asyncio.create_task(mqtt.handle_forever(make_handler(settings, sessions, pipeline, demo))),
     ]
     log.info("pipeline running as %s", settings.pipeline_config)
     yield
@@ -75,6 +93,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    if demo:
+        await demo.close()
     await sessions.kw["bind"].dispose()
 
 
@@ -85,6 +105,7 @@ def create_app(settings: Settings) -> FastAPI:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     app = FastAPI(title="Frame or Evade?", lifespan=lifespan)
     app.state.settings = settings
+    app.state.demo = None  # set at startup in demo mode
     app.state.benchmark = BenchmarkLauncher(settings.benchmark_dir)
     app.add_middleware(
         CORSMiddleware,
