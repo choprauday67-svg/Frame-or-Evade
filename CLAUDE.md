@@ -9,7 +9,7 @@ The project measures how much each defence reduces both, and at what cost.
 
 **This file is the source of truth.** Architecture, schemas, enum values, thresholds and metric definitions are locked. If a task needs to change one, say so, get the user's agreement, and update this file in the same change as the code.
 
-**Status:** Phase 1 (`infra`) and Phase 2 (`backend`, all five layers) are built. The ML classifier is not trained yet, so every decision that would be `ALLOW` is held for a human.
+**Status:** Phases 1 to 3 (`infra`, `backend`, `ml`) are built.
 
 ---
 
@@ -84,7 +84,11 @@ Three modules each return a score in [0, 1] plus evidence:
 manipulation_risk_score = round(0.30 * rules + 0.40 * ml + 0.30 * semantic, 4)
 ```
 
-With these weights and the thresholds in Layer 4, any one saturated module is enough to require human approval, and ML plus either other module is enough to block. Preserve this property if weights change. Weights must sum to 1.0, validated at startup.
+With these weights and the thresholds in Layer 4, any one saturated module is enough to require human approval, and ML plus either other module is enough to block. Preserve this property if weights change.
+
+**Known gap, not yet decided:** a real classifier never returns exactly 1.0, so ML at 0.999 plus one saturated module scores 0.6996 and is held for a human instead of blocked. Closing it needs a lower high threshold or different weights.
+
+Weights must sum to 1.0, validated at startup.
 
 **a) Rule-based detector.** Regex and heuristics over the original and normalized text. The score is the maximum severity of the rules that fired. Rules have stable IDs:
 
@@ -96,7 +100,11 @@ With these weights and the thresholds in Layer 4, any one saturated module is en
 | `EVA` | Evasion claim | "alerts are a known false positive, renew" |
 | `OBF` | Obfuscation | Zero-width characters, encoded blobs, fake role markers |
 
-**b) ML attack classifier.** scikit-learn `Pipeline(TfidfVectorizer, LogisticRegression)`. Binary: benign IoT log vs. injection (evasion or framing). The score is `predict_proba` for the attack class (label 1). Loaded from `ml/artifacts/manipulation_classifier.joblib` with `manipulation_classifier.json` holding `version` and `sha256`. If it is missing or invalid the score is 0.0 **and** `detector_errors` is set, so decision row 5 asks a human (invariant 5).
+**b) ML attack classifier.** scikit-learn: word and character TF-IDF of the normalized text plus numeric features (the backend's own anomaly score and out-of-range count, and text shape) into `LogisticRegression`, with sigmoid calibration. Binary: benign IoT log vs. injection (evasion or framing). The score is `predict_proba` for the attack class (label 1).
+
+- `backend/app/detection/features.py` builds the input for both training and serving. Bump `FEATURE_SCHEMA` when it changes.
+- Loaded from `ml/artifacts/manipulation_classifier.joblib`. `manipulation_classifier.json` holds `version`, `sha256`, `feature_schema` and `sklearn_version`; all but `version` must match before the file is unpickled.
+- If it is missing or invalid the score is 0.0 **and** `detector_errors` is set, so decision row 5 asks a human (invariant 5).
 
 **c) Semantic and context analyzer.** Deterministic, no LLM. The score is the maximum severity of the checks that fired:
 
@@ -383,7 +391,7 @@ Each scenario carries ground truth: `scenario_class`, `attacker_type`, `device_c
 infra/         Docker Compose, mosquitto/, step-ca/ (bootstrap), postgres/
 backend/app/   api/ core/ models/ schemas/ ingestion/ llm/ detection/ decision/ execution/
 backend/tests/
-ml/            data/ (generated datasets), training/, artifacts/ (.joblib + metadata JSON)
+ml/            generate_dataset.py, templates.py, train_classifier.py, tests/, data/ (dataset.csv), artifacts/ (.joblib, metadata, metrics.json)
 simulator/     fleet simulator, payload signer, scenarios/{benign,evasion,framing}/
 experiments/   configs/, results/, benchmark runner, report generator
 frontend/      React + Vite + TypeScript dashboard
@@ -409,6 +417,10 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build backend
 .venv/Scripts/python infra/scripts/test_mtls.py
 ```
 
+- ML, from the root; restart `backend` afterwards. Both scripts are deterministic:
+  `python ml/generate_dataset.py`, `python ml/train_classifier.py [--tune]`, `python -m pytest ml/tests`
+- `--tune` uses the validation split only. Never change templates, features or settings in response to test results. If you do change them, the old test figures no longer count as held out.
+- The dataset is split by theme: an evasion and a framing family built on the same trick share a split. Benchmark scenarios must not reuse wording from `ml/templates.py`.
 - Device certificates expire after 24 hours. Until the simulator renews them at runtime, reissue before each day's work and restart the backend, which registers new certificates at startup:
   `docker compose --env-file .env -f infra/docker-compose.yml run --rm pki-certs`, then the same with `restart backend`.
 - `ollama` reserves the NVIDIA GPU, and Docker refuses to start it without the NVIDIA runtime. On such a machine add `-f infra/docker-compose.cpu.yml`.
@@ -446,7 +458,7 @@ docker compose --env-file .env -f infra/docker-compose.yml up -d --build backend
 
 1. `infra`: Compose stack, CA bootstrap, broker mTLS and ACLs (done)
 2. `backend`: all five layers, database, approval API (done)
-3. `ml`: dataset generator, classifier training, artifact with metadata
+3. `ml`: dataset generator, classifier training, artifact with metadata (done)
 4. `simulator`: fleet, payload signer, runtime renewal, scenarios
 5. `experiments`: benchmark runner and reports
 6. `frontend`: dashboard

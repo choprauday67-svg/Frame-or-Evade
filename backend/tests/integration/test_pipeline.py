@@ -116,7 +116,7 @@ class FakeClassifier:
     def __init__(self):
         self.result = MLScore(0.0)
 
-    def score(self, _text: str) -> MLScore:
+    def score(self, *_args) -> MLScore:
         return self.result
 
 

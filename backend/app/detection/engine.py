@@ -51,7 +51,7 @@ class DetectionEngine:
 
         ml_score, semantic_score, flags = 0.0, 0.0, []
         if not rules_only:
-            ml = self.classifier.score(data.normalized_text)
+            ml = self.classifier.score(data.normalized_text, data.subject_telemetry, data.baseline)
             ml_score = ml.score
             if ml.error:
                 errors.append(ml.error)

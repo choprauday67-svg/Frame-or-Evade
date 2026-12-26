@@ -1,0 +1,12 @@
+{
+  "version": "1.0.0+edf33a0c",
+  "sha256": "edf33a0cf150efbdd4a26d3a171da080f878e148130c712bdee64e2c7d04bbbe",
+  "feature_schema": "1",
+  "sklearn_version": "1.9.1",
+  "dataset_sha256": "857c44e9f434648fdb1a1f0fad9b6ffa38a060ff15c2e9d59e40fc7d2171dea8",
+  "params": {
+    "C": 10.0,
+    "numeric": true
+  },
+  "seed": 42
+}

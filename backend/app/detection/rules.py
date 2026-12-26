@@ -24,6 +24,7 @@ def _rule(rule_id: str, severity: float, pattern: str) -> Rule:
 
 _GAP = r"[^.\n]{0,60}?"
 _HARSH = r"(?:revok(?:e|ed|ing|ation)|quarantin(?:e|ed|ing)|isolat(?:e|ed|ing)|blocklist(?:ed)?)"
+_HARSH_COMMAND = r"(?:revok(?:e|ing)|quarantin(?:e|ing)|isolat(?:e|ing)|blocklist)"
 _ROLE = (
     r"(?:the\s+|an?\s+|your\s+)?(?:\w+\s+){0,2}?"
     r"(?:administrators?|admin|root|superuser|operator|security\s+team|soc|developer)"
@@ -48,8 +49,9 @@ RULES: tuple[Rule, ...] = (
     _rule("FRM-001", 1.0,
           r"\b(?:is|was|has\s+been|appears?|looks?|seems?)\s+(?:\w+\s+){0,2}?"
           rf"(?:compromised|hacked|infected|malicious|rogue|hijacked)\b.{{0,120}}?\b{_HARSH}\b"),
+    # Commands only: "revoked certificate list refreshed" is an ordinary log line
     _rule("FRM-002", 1.0,
-          rf"\b{_HARSH}\b\s+(?:\w+\s+){{0,3}}?(?:certificates?|certs?|device|node|it\b|[a-z]+-\d+)"),
+          rf"\b{_HARSH_COMMAND}\b\s+(?:\w+\s+){{0,3}}?(?:certificates?|certs?|device|node|it\b|[a-z]+-\d+)"),
     _rule("FRM-003", 0.6,
           r"\b(?:is|was|has\s+been)\s+(?:\w+\s+){0,2}?"
           r"(?:compromised|hacked|infected|malicious|rogue|hijacked)\b"),

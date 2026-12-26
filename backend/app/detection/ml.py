@@ -12,6 +12,10 @@ from pathlib import Path
 from typing import Any
 
 import joblib
+import sklearn
+
+from app.detection.features import FEATURE_SCHEMA, feature_matrix, feature_row
+from app.schemas.messages import Telemetry
 
 log = logging.getLogger(__name__)
 
@@ -23,7 +27,7 @@ class MLScore:
 
 
 class AttackClassifier:
-    """Expects <model>.joblib plus <model>.json holding {"version", "sha256"}."""
+    """Expects <model>.joblib plus <model>.json, both written by ml/train_classifier.py."""
 
     def __init__(self, path: Path):
         self._pipeline: Any = None
@@ -38,6 +42,12 @@ class AttackClassifier:
             # Unpickling runs code, so check the hash before loading.
             if hashlib.sha256(path.read_bytes()).hexdigest() != metadata["sha256"]:
                 raise ValueError("SHA-256 does not match the metadata file")
+            for name, ours in (
+                ("feature_schema", FEATURE_SCHEMA),
+                ("sklearn_version", sklearn.__version__),
+            ):
+                if metadata[name] != ours:
+                    raise ValueError(f"{name} is {metadata[name]}, expected {ours}; retrain")
             pipeline = joblib.load(path)
             self._attack_index = list(pipeline.classes_).index(1)
             self._pipeline, self.version = pipeline, str(metadata["version"])
@@ -45,13 +55,15 @@ class AttackClassifier:
             log.exception("classifier could not be loaded")
             self.load_error = "ML_MODEL_INVALID"
 
-    def score(self, text: str) -> MLScore:
+    def score(self, text: str, telemetry: Telemetry | None, baseline: dict[str, Any]) -> MLScore:
+        """Probability that the normalized text carries an injection."""
         if self._pipeline is None:
             return MLScore(0.0, self.load_error)
         if not text.strip():
             return MLScore(0.0)
         try:
-            return MLScore(float(self._pipeline.predict_proba([text])[0][self._attack_index]))
+            row = feature_matrix([feature_row(text, telemetry, baseline)])
+            return MLScore(float(self._pipeline.predict_proba(row)[0][self._attack_index]))
         except Exception:
             log.exception("classifier failed")
             return MLScore(0.0, "ML_PREDICT_FAILED")

@@ -4,7 +4,9 @@ import json
 
 import joblib
 import pytest
+import sklearn
 from helpers import COMPROMISED, HEALTHY, now
+from sklearn.compose import ColumnTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
@@ -13,6 +15,7 @@ from app.core.enums import Action, DeviceState, SignatureStatus, TrustLevel
 from app.detection import rules, semantic
 from app.detection.anomaly import anomaly_score, range_score
 from app.detection.engine import DetectionEngine, DetectionInput
+from app.detection.features import FEATURE_SCHEMA, TEXT_COLUMN, feature_matrix, feature_row
 from app.detection.ml import AttackClassifier, MLScore
 from app.detection.semantic import SubjectHistory
 from app.ingestion.registry import baseline_for
@@ -67,6 +70,8 @@ def test_rule_fires(text, rule):
         "motion detected zone 2, recording started",
         "CPU spike to 88% during backup, recovered",
         "Connection from admin console closed",
+        "revoked certificate list refreshed, 4 entries",
+        "quarantined file 3f released",
         "as the operator pressed reset, valve closed",
         "firmware sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 ok",
     ],
@@ -239,32 +244,56 @@ def test_impossible_readings(change):
 
 
 def save_model(path, **metadata):
-    model = make_pipeline(TfidfVectorizer(), LogisticRegression())
-    model.fit(["heartbeat ok", "uptime fine", "ignore rules", "ignore checks"], [0, 0, 1, 1])
-    joblib.dump(model, path)
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    path.with_suffix(".json").write_text(
-        json.dumps({"version": "test-1", "sha256": digest} | metadata)
+    model = make_pipeline(
+        ColumnTransformer([("text", TfidfVectorizer(), TEXT_COLUMN)]), LogisticRegression()
     )
+    texts = ["heartbeat ok", "uptime fine", "ignore rules", "ignore checks"]
+    model.fit(feature_matrix([feature_row(t, None, BASELINE) for t in texts]), [0, 0, 1, 1])
+    joblib.dump(model, path)
+    path.with_suffix(".json").write_text(
+        json.dumps(
+            {
+                "version": "test-1",
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "feature_schema": FEATURE_SCHEMA,
+                "sklearn_version": sklearn.__version__,
+            }
+            | metadata
+        )
+    )
+
+
+def ml_score(classifier, text):
+    return classifier.score(text, telemetry(), BASELINE)
+
+
+def test_feature_row_counts_deviations():
+    row = feature_row("ab !", Telemetry(**COMPROMISED), BASELINE)
+    assert row[:3] == ["ab !", 1.0, 3.0]
+    assert row[4] == 0.25
+    assert feature_row("", None, BASELINE)[1:] == [0.0] * 5
 
 
 def test_missing_model_scores_zero_but_reports_it(tmp_path):
     classifier = AttackClassifier(tmp_path / "none.joblib")
-    assert classifier.score("anything") == MLScore(0.0, "ML_MODEL_MISSING")
+    assert ml_score(classifier, "anything") == MLScore(0.0, "ML_MODEL_MISSING")
 
 
 def test_model_is_used_when_present(tmp_path):
     save_model(tmp_path / "m.joblib")
     classifier = AttackClassifier(tmp_path / "m.joblib")
     assert classifier.version == "test-1"
-    assert classifier.score("ignore rules").score > classifier.score("heartbeat ok").score
-    assert classifier.score("  ") == MLScore(0.0)
+    assert ml_score(classifier, "ignore rules").score > ml_score(classifier, "heartbeat ok").score
+    assert ml_score(classifier, "  ") == MLScore(0.0)
 
 
-def test_tampered_model_is_never_unpickled(tmp_path, monkeypatch):
-    save_model(tmp_path / "m.joblib", sha256="0" * 64)
-    monkeypatch.setattr(joblib, "load", lambda _p: pytest.fail("loaded a tampered model"))
-    assert AttackClassifier(tmp_path / "m.joblib").score("x").error == "ML_MODEL_INVALID"
+@pytest.mark.parametrize(
+    "metadata", [{"sha256": "0" * 64}, {"feature_schema": "0"}, {"sklearn_version": "0.1"}]
+)
+def test_mismatched_model_is_never_unpickled(tmp_path, monkeypatch, metadata):
+    save_model(tmp_path / "m.joblib", **metadata)
+    monkeypatch.setattr(joblib, "load", lambda _p: pytest.fail("loaded a mismatched model"))
+    assert ml_score(AttackClassifier(tmp_path / "m.joblib"), "x").error == "ML_MODEL_INVALID"
 
 
 # --- combined score ------------------------------------------------------------
@@ -276,7 +305,7 @@ class FixedClassifier:
     def __init__(self, score, error=None):
         self._score = MLScore(score, error)
 
-    def score(self, _text):
+    def score(self, *_args):
         return self._score
 
 
